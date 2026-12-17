@@ -206,7 +206,7 @@ async fn cli_notes(prompt: &str) -> Result<Notes> {
     let v: serde_json::Value =
         serde_json::from_str(&out).context("claude CLI çıktısı okunamadı")?;
     if v["is_error"].as_bool() == Some(true) {
-        bail!("claude CLI hatası: {}", v["result"]);
+        bail!("claude CLI hatası: {}", v["result"].to_string().chars().take(400).collect::<String>());
     }
     parse_notes_json(v["result"].as_str().context("claude CLI sonucu boş")?)
 }
@@ -238,12 +238,15 @@ pub async fn run_claude_cli(prompt: &str) -> Result<String> {
             .context("stdin")?
             .write_all(prompt.as_bytes())
             .await?;
-        let out = child.wait_with_output().await?;
+        // A CLI waiting on a sign-in or trust prompt would hold the queue forever; kill_on_drop ends it.
+        let out = tokio::time::timeout(std::time::Duration::from_secs(15 * 60), child.wait_with_output())
+            .await
+            .context("claude CLI 15 dakikada yanıt vermedi")??;
         if !out.status.success() {
             bail!(
                 "claude CLI çıkış kodu {}: {}",
                 out.status,
-                String::from_utf8_lossy(&out.stderr)
+                String::from_utf8_lossy(&out.stderr).chars().take(400).collect::<String>()
             );
         }
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
@@ -309,7 +312,7 @@ pub async fn chat(mode: &Mode, system: &str, history: &[(String, String)], effor
             let out = run_claude_cli(&prompt).await?;
             let v: serde_json::Value = serde_json::from_str(&out).context("claude CLI çıktısı okunamadı")?;
             if v["is_error"].as_bool() == Some(true) {
-                bail!("claude CLI hatası: {}", v["result"]);
+                bail!("claude CLI hatası: {}", v["result"].to_string().chars().take(400).collect::<String>());
             }
             Ok(v["result"].as_str().unwrap_or_default().trim().to_string())
         }

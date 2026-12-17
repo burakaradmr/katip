@@ -109,15 +109,18 @@ async fn upload(app: &AppHandle, id: &str, server: &str, token: &str) -> Result<
     let state = app.state::<AppState>();
     let (path, m) = {
         let conn = state.db.lock().unwrap();
+        // Queued twice (at sign-in and at launch): the first run already moved it.
+        let Some(m) = db::get_meeting(&conn, id)? else { return Ok(()) };
         db::set_status(&conn, id, "processing", None)?;
-        (db::audio_path(&conn, id)?.context("kayıt dosyası yok")?, db::get_meeting(&conn, id)?.context("toplantı yok")?)
+        (db::audio_path(&conn, id)?.context("kayıt dosyası yok")?, m)
     };
     let _ = app.emit("meeting:status", id);
     let client = reqwest::Client::new();
     let file = tokio::fs::File::open(&path).await.context("kayıt açılamadı")?;
     let url = reqwest::Url::parse_with_params(
         &format!("{server}/api/upload"),
-        &[("ext", "wav"), ("source", m.source.as_str()), ("started_at", &m.row.started_at.to_string())],
+        // Our id: a retry after a lost reply finds the meeting instead of making a second one.
+        &[("id", id), ("ext", "wav"), ("source", m.source.as_str()), ("started_at", &m.row.started_at.to_string())],
     )?;
     let resp = client
         .post(url)

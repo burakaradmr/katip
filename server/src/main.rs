@@ -297,8 +297,10 @@ async fn upload(
         "mp3" => "mp3",
         _ => return Err(anyhow::anyhow!("desteklenmeyen ses biçimi").into()),
     };
-    // `id`: a meeting started with start_recording; otherwise a new one.
+    // `id`: a meeting started with start_recording, or the desktop's own id for its recording
+    // (so a retried upload finds it instead of making a second meeting); otherwise a new one.
     let existing = q.get("id").cloned();
+    let mut known = false;
     if let Some(id) = &existing {
         let (status, audio) = {
             let conn = user.db.lock().unwrap();
@@ -306,9 +308,10 @@ async fn upload(
         };
         match (status.as_deref(), audio) {
             // Waiting for its audio; 'failed' too, as an abandoned recording is marked after a day.
-            (Some("recording" | "failed"), None) => {}
+            (Some("recording" | "failed"), None) => known = true,
             // Already here: a retry after the reply was lost.
             (Some(_), Some(_)) => return Ok(Json(json!(id))),
+            (None, _) if !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') => {}
             _ => return Err(anyhow::anyhow!("bu toplantıya ses yüklenemez").into()),
         }
     }
@@ -341,7 +344,7 @@ async fn upload(
     let duration_ms = wav_duration_ms(&wav).unwrap_or(0);
     {
         let conn = user.db.lock().unwrap();
-        if existing.is_some() {
+        if known {
             conn.execute("UPDATE meetings SET audio_path = ?2 WHERE id = ?1", rusqlite::params![id, wav.to_string_lossy()])
                 .map_err(anyhow::Error::from)?;
         } else {
@@ -651,7 +654,17 @@ mod tests {
             app.clone().oneshot(req)
         };
         assert_eq!(up(wav.clone()).await.unwrap().status(), StatusCode::OK);
-        assert_eq!(up(wav).await.unwrap().status(), StatusCode::OK, "a retried upload is not an error");
+        assert_eq!(up(wav.clone()).await.unwrap().status(), StatusCode::OK, "a retried upload is not an error");
+        // The desktop's own id: a retry returns the same meeting, not a second one; odd ids are refused.
+        let desk = |id: &str, wav: Vec<u8>| {
+            let req = axum::http::Request::post(format!("/api/upload?id={id}&ext=wav")).header("authorization", format!("Bearer {a}")).body(Body::from(wav)).unwrap();
+            app.clone().oneshot(req)
+        };
+        let n = call(&app, "POST", "/api/rpc/list_meetings", Some(&a), json!({})).await.1.as_array().unwrap().len();
+        assert_eq!(desk("01a2-desk", wav.clone()).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(desk("01a2-desk", wav.clone()).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(call(&app, "POST", "/api/rpc/list_meetings", Some(&a), json!({})).await.1.as_array().unwrap().len(), n + 1);
+        assert_eq!(desk("..%2Fx", wav).await.unwrap().status(), StatusCode::BAD_REQUEST);
         // "Sil" on the phone's copy keeps a meeting whose audio did arrive, and drops an empty one.
         assert_eq!(call(&app, "POST", "/api/rpc/discard_recording", Some(&a), json!({ "id": rec })).await.1, json!(false));
         let empty = call(&app, "POST", "/api/rpc/start_recording", Some(&a), json!({})).await.1.as_str().unwrap().to_string();
