@@ -745,15 +745,16 @@ function ExportButton(props: { m: MeetingDetail; segments: Segment[] }) {
   const [done, setDone] = useState(false);
   async function copy() {
     const md = meetingMarkdown(props.m, props.segments);
-    await navigator.clipboard.writeText(md);
     if (!isTauri) {
-      // In a browser also save it as a file.
+      // In a browser also save it as a file; first, so a refused clipboard does not stop it.
       const a = document.createElement("a");
       a.href = URL.createObjectURL(new Blob([md], { type: "text/markdown" }));
       a.download = `${props.m.title.replace(/[\\/:*?"<>|]+/g, " ").trim() || "toplanti"}.md`;
       a.click();
-      URL.revokeObjectURL(a.href);
+      // Safari cancels a download whose URL is revoked at once.
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     }
+    await navigator.clipboard.writeText(md);
     setDone(true);
     setTimeout(() => setDone(false), 1500);
   }

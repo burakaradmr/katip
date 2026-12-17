@@ -35,8 +35,15 @@ export function CommandPalette(props: {
 
   useEffect(() => {
     if (!open) return;
-    const t = setTimeout(() => api.listMeetings(query.trim()).then((m) => setMeetings(m.slice(0, 8)), () => setMeetings([])), 120);
-    return () => clearTimeout(t);
+    let stale = false; // a slow answer to an older query must not replace a newer one
+    const t = setTimeout(
+      () => api.listMeetings(query.trim()).then((m) => !stale && setMeetings(m.slice(0, 8)), () => !stale && setMeetings([])),
+      120,
+    );
+    return () => {
+      stale = true;
+      clearTimeout(t);
+    };
   }, [open, query]);
 
   const items = useMemo(() => {
