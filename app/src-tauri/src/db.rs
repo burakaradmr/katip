@@ -595,8 +595,10 @@ pub fn save_notes(
     let tx = conn.transaction()?;
     let now = now_ms();
     tx.execute(
-        "UPDATE meetings SET title = ?2, short_summary = ?3, summary_md = ?4, updated_at = ?5 WHERE id = ?1",
-        params![meeting_id, title, short_summary, summary_md, now],
+        // A title typed during the recording stays on the first notes; rewriting the notes replaces it.
+        "UPDATE meetings SET title = CASE WHEN summary_md IS NULL AND title <> ?6 THEN title ELSE ?2 END,
+           short_summary = ?3, summary_md = ?4, updated_at = ?5 WHERE id = ?1",
+        params![meeting_id, title, short_summary, summary_md, now, default_title(0)],
     )?;
     tx.execute("DELETE FROM tasks WHERE meeting_id = ?1", [meeting_id])?;
     for (i, t) in new_tasks.iter().enumerate() {
@@ -1407,6 +1409,13 @@ mod tests {
         .unwrap();
         let d = get_meeting(&c, "m1").unwrap().unwrap();
         assert_eq!(d.row.title, "Bütçe toplantısı");
+        // A title the user typed before the first notes is kept; rewritten notes replace it.
+        create_meeting(&c, "t1", "online", "t.wav").unwrap();
+        update_text_field(&c, "t1", "title", "Ayşe ile bütçe").unwrap();
+        save_notes(&mut c, "t1", "Bütçe", "k", "## Özet", &[]).unwrap();
+        assert_eq!(get_meeting(&c, "t1").unwrap().unwrap().row.title, "Ayşe ile bütçe");
+        save_notes(&mut c, "t1", "Bütçe planı", "k", "## Özet", &[]).unwrap();
+        assert_eq!(get_meeting(&c, "t1").unwrap().unwrap().row.title, "Bütçe planı");
         assert_eq!(d.tasks[0].assignee.as_deref(), Some("Ayşe"));
         assert_eq!(d.tasks[0].due.as_deref(), Some("2026-12-19"));
         set_task_due(&c, &d.tasks[0].id, Some("cuma")).unwrap();
