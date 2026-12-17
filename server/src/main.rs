@@ -1,0 +1,403 @@
+//! Katip server: accounts, one SQLite library per user, uploads processed by the same
+//! stages as the desktop app, and the web/iPhone (PWA) build of the same UI.
+//!
+//! The library code is the desktop app's own modules, compiled in by path, so both sides
+//! share one schema and one pipeline.
+#![allow(dead_code)] // the shared modules carry desktop-only helpers
+
+#[path = "../../app/src-tauri/src/brain.rs"]
+mod brain;
+#[path = "../../app/src-tauri/src/db.rs"]
+mod db;
+#[path = "../../app/src-tauri/src/llm.rs"]
+mod llm;
+#[path = "../../app/src-tauri/src/settings.rs"]
+mod settings;
+#[path = "../../app/src-tauri/src/stages.rs"]
+mod stages;
+#[path = "../../app/src-tauri/src/stt.rs"]
+mod stt;
+#[path = "../../app/src-tauri/src/wav.rs"]
+mod wav;
+
+mod accounts;
+mod rpc;
+mod voice;
+
+use anyhow::Context;
+use axum::{
+    body::Body,
+    extract::{DefaultBodyLimit, Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{sse, IntoResponse, Response, Sse},
+    routing::{get, post},
+    Json, Router,
+};
+use futures_util::{Stream, StreamExt};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use settings::Settings;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tokio::sync::{broadcast, mpsc};
+use tower_http::services::{ServeDir, ServeFile};
+
+pub struct User {
+    pub id: String,
+    pub dir: PathBuf,
+    pub db: Mutex<Connection>,
+    pub settings: Mutex<Settings>,
+}
+
+impl User {
+    /// The user's own key, else the server's (env).
+    pub fn key(&self, provider: &str) -> Option<String> {
+        let keys: Value = std::fs::read_to_string(self.dir.join("keys.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        keys[provider]
+            .as_str()
+            .filter(|k| !k.is_empty())
+            .map(String::from)
+            .or_else(|| std::env::var(format!("{}_API_KEY", provider.to_uppercase())).ok().filter(|k| !k.is_empty()))
+    }
+
+    pub fn llm_mode(&self) -> llm::Mode {
+        // No Claude CLI on the server: API key, or demo notes.
+        match self.key("anthropic") {
+            Some(k) => llm::Mode::Api(k),
+            None => llm::Mode::Demo,
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct Event {
+    #[serde(skip)]
+    pub user: String,
+    pub name: &'static str,
+    pub payload: Value,
+}
+
+pub struct Server {
+    pub data: PathBuf,
+    pub accounts: Mutex<Connection>,
+    pub users: Mutex<HashMap<String, Arc<User>>>,
+    pub events: broadcast::Sender<Event>,
+    pub queue: mpsc::UnboundedSender<(Arc<User>, String)>,
+    pub invite: Option<String>,
+    #[cfg(feature = "voice")]
+    pub voice: Option<voice::Extractor>,
+}
+
+type Srv = Arc<Server>;
+
+impl Server {
+    pub fn user(&self, id: &str) -> anyhow::Result<Arc<User>> {
+        if let Some(u) = self.users.lock().unwrap().get(id) {
+            return Ok(u.clone());
+        }
+        let dir = self.data.join("users").join(id);
+        std::fs::create_dir_all(dir.join("audio"))?;
+        let u = Arc::new(User {
+            id: id.to_string(),
+            db: Mutex::new(db::open(&dir.join("katip.db"))?),
+            settings: Mutex::new(Settings::load(&dir.join("settings.json"))),
+            dir,
+        });
+        Ok(self.users.lock().unwrap().entry(id.to_string()).or_insert(u).clone())
+    }
+
+    pub fn emit(&self, user: &User, name: &'static str, payload: Value) {
+        let _ = self.events.send(Event { user: user.id.clone(), name, payload });
+    }
+
+    pub fn enqueue(&self, user: &Arc<User>, meeting: &str) {
+        let _ = self.queue.send((user.clone(), meeting.to_string()));
+        self.emit(user, "meeting:status", json!(meeting));
+    }
+}
+
+/// An error the UI shows as text (Tauri commands reject with a string too).
+pub struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        ApiError(StatusCode::BAD_REQUEST, format!("{e:#}"))
+    }
+}
+
+fn unauthorized() -> ApiError {
+    ApiError(StatusCode::UNAUTHORIZED, "oturum geçersiz, yeniden giriş yap".into())
+}
+
+/// Bearer token from the header, or `?token=` (EventSource cannot set headers).
+fn token<'a>(headers: &'a HeaderMap, query: &'a HashMap<String, String>) -> Option<&'a str> {
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .or(query.get("token").map(String::as_str))
+}
+
+fn auth(srv: &Server, headers: &HeaderMap, query: &HashMap<String, String>) -> Result<Arc<User>, ApiError> {
+    let t = token(headers, query).ok_or_else(unauthorized)?;
+    let (id, _) = accounts::session_user(&srv.accounts.lock().unwrap(), t)?.ok_or_else(unauthorized)?;
+    Ok(srv.user(&id)?)
+}
+
+#[derive(Deserialize)]
+struct Credentials {
+    email: String,
+    password: String,
+    invite: Option<String>,
+}
+
+async fn register(State(srv): State<Srv>, Json(c): Json<Credentials>) -> Result<Json<Value>, ApiError> {
+    let conn = srv.accounts.lock().unwrap();
+    // With KATIP_INVITE set, every sign-up needs it; without, only the first account is open.
+    let ok = match srv.invite.as_deref() {
+        Some(i) => Some(i) == c.invite.as_deref().map(str::trim),
+        None => accounts::user_count(&conn)? == 0,
+    };
+    if !ok {
+        return Err(ApiError(StatusCode::FORBIDDEN, "kayıt için davet kodu gerekli".into()));
+    }
+    let id = accounts::register(&conn, &c.email, &c.password)?;
+    let token = accounts::new_session(&conn, &id)?;
+    Ok(Json(json!({ "token": token, "email": c.email.trim() })))
+}
+
+async fn login(State(srv): State<Srv>, Json(c): Json<Credentials>) -> Result<Json<Value>, ApiError> {
+    // shortcut: no rate limit on login; add one (or fail2ban on the proxy log) if this is exposed widely.
+    let conn = srv.accounts.lock().unwrap();
+    let id = accounts::login(&conn, &c.email, &c.password).map_err(|e| ApiError(StatusCode::UNAUTHORIZED, format!("{e:#}")))?;
+    let token = accounts::new_session(&conn, &id)?;
+    Ok(Json(json!({ "token": token, "email": c.email.trim() })))
+}
+
+async fn me(State(srv): State<Srv>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>, ApiError> {
+    let t = token(&headers, &q).ok_or_else(unauthorized)?;
+    let (_, email) = accounts::session_user(&srv.accounts.lock().unwrap(), t)?.ok_or_else(unauthorized)?;
+    Ok(Json(json!({ "email": email })))
+}
+
+async fn logout(State(srv): State<Srv>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>, ApiError> {
+    if let Some(t) = token(&headers, &q) {
+        accounts::logout(&srv.accounts.lock().unwrap(), t)?;
+    }
+    Ok(Json(json!(null)))
+}
+
+async fn rpc_handler(
+    State(srv): State<Srv>,
+    Path(cmd): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    args: Option<Json<Value>>,
+) -> Result<Response, ApiError> {
+    let user = auth(&srv, &headers, &q)?;
+    let args = args.map(|Json(v)| v).unwrap_or(Value::Null);
+    rpc::call(&srv, &user, &cmd, &args).await
+}
+
+/// Raw audio from the phone (webm/mp4) or the desktop (16 kHz WAV). Converted to WAV,
+/// stored, and queued like a finished desktop recording. Returns the meeting id.
+async fn upload(
+    State(srv): State<Srv>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    body: Body,
+) -> Result<Json<Value>, ApiError> {
+    let user = auth(&srv, &headers, &q)?;
+    let source = match q.get("source").map(String::as_str) {
+        Some("online") => "online",
+        _ => "in_person",
+    };
+    let ext: String = q.get("ext").cloned().unwrap_or_else(|| "webm".into()).chars().filter(|c| c.is_ascii_alphanumeric()).take(5).collect();
+    // `id`: a meeting started with start_recording; otherwise a new one.
+    let existing = q.get("id").cloned();
+    if let Some(id) = &existing {
+        let status = db::get_meeting(&user.db.lock().unwrap(), id)?.map(|m| m.row.status);
+        if status.as_deref() != Some("recording") {
+            return Err(anyhow::anyhow!("bu toplantıya ses yüklenemez").into());
+        }
+    }
+    let id = existing.clone().unwrap_or_else(db::new_id);
+    let audio = user.dir.join("audio");
+    let raw = audio.join(format!("{id}.upload.{ext}"));
+    let wav = audio.join(format!("{id}.wav"));
+
+    let mut file = tokio::fs::File::create(&raw).await.map_err(anyhow::Error::from)?;
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| anyhow::anyhow!("yükleme kesildi: {e}"))?;
+        tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await.map_err(anyhow::Error::from)?;
+    }
+    drop(file);
+
+    if ext == "wav" {
+        tokio::fs::rename(&raw, &wav).await.map_err(anyhow::Error::from)?;
+    } else {
+        // 16 kHz PCM with a plain 44-byte header, which wav::extract_clip expects.
+        let out = tokio::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-y", "-i"])
+            .arg(&raw)
+            .args(["-ar", "16000", "-c:a", "pcm_s16le", "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact"])
+            .arg(&wav)
+            .output()
+            .await
+            .context("ffmpeg çalıştırılamadı")?;
+        let _ = tokio::fs::remove_file(&raw).await;
+        if !out.status.success() {
+            let msg = String::from_utf8_lossy(&out.stderr);
+            return Err(anyhow::anyhow!("ses dönüştürülemedi: {}", msg.lines().last().unwrap_or("")).into());
+        }
+    }
+
+    let duration_ms = wav_duration_ms(&wav).unwrap_or(0);
+    {
+        let conn = user.db.lock().unwrap();
+        if existing.is_some() {
+            conn.execute("UPDATE meetings SET audio_path = ?2 WHERE id = ?1", rusqlite::params![id, wav.to_string_lossy()])
+                .map_err(anyhow::Error::from)?;
+        } else {
+            db::create_meeting(&conn, &id, source, &wav.to_string_lossy())?;
+        }
+        let started_at: i64 = match q.get("started_at").and_then(|s| s.parse().ok()) {
+            Some(t) => t,
+            None => conn.query_row("SELECT started_at FROM meetings WHERE id = ?1", [&id], |r| r.get(0)).map_err(anyhow::Error::from)?,
+        };
+        db::finish_recording(&conn, &id)?;
+        conn.execute(
+            "UPDATE meetings SET started_at = ?2, ended_at = ?3 WHERE id = ?1",
+            rusqlite::params![id, started_at, started_at + duration_ms],
+        )
+        .map_err(anyhow::Error::from)?;
+    }
+    srv.enqueue(&user, &id);
+    Ok(Json(json!(id)))
+}
+
+fn wav_duration_ms(path: &std::path::Path) -> Option<i64> {
+    use std::io::Read;
+    let mut h = [0u8; 44];
+    std::fs::File::open(path).ok()?.read_exact(&mut h).ok()?;
+    let byte_rate = u32::from_le_bytes(h[28..32].try_into().ok()?) as i64;
+    let len = std::fs::metadata(path).ok()?.len() as i64 - 44;
+    (byte_rate > 0).then(|| len * 1000 / byte_rate)
+}
+
+/// Server-sent events for one user: the same names the desktop app emits.
+async fn events(
+    State(srv): State<Srv>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Sse<impl Stream<Item = Result<sse::Event, std::convert::Infallible>>>, ApiError> {
+    let user = auth(&srv, &headers, &q)?;
+    let rx = tokio_stream::wrappers::BroadcastStream::new(srv.events.subscribe());
+    let stream = rx.filter_map(move |e| {
+        let uid = user.id.clone();
+        async move {
+            let e = e.ok().filter(|e| e.user == uid)?;
+            Some(Ok(sse::Event::default().event(e.name).data(e.payload.to_string())))
+        }
+    });
+    Ok(Sse::new(stream).keep_alive(sse::KeepAlive::default()))
+}
+
+fn spawn_worker(srv: Srv, mut rx: mpsc::UnboundedReceiver<(Arc<User>, String)>) {
+    tokio::spawn(async move {
+        while let Some((user, id)) = rx.recv().await {
+            let notify = || srv.emit(&user, "meeting:status", json!(id));
+            #[cfg(feature = "voice")]
+            let voices = |m: &str| -> anyhow::Result<()> {
+                let Some(ex) = &srv.voice else { return Ok(()) };
+                voice::embed_meeting(ex, &user.db, m)?;
+                voice::match_meeting(&user.db.lock().unwrap(), m)?;
+                Ok(())
+            };
+            #[cfg(feature = "voice")]
+            let match_voices: Option<&(dyn Fn(&str) -> anyhow::Result<()> + Sync)> = Some(&voices);
+            #[cfg(not(feature = "voice"))]
+            let match_voices = None;
+            let cx = stages::Ctx {
+                db: &user.db,
+                settings: user.settings.lock().unwrap().clone(),
+                deepgram_key: user.key("deepgram"),
+                llm: user.llm_mode(),
+                notify: &notify,
+                match_voices,
+            };
+            if let Err(e) = stages::run(&cx, &id).await {
+                eprintln!("[{}] {id}: {e:#}", user.id);
+            }
+        }
+    });
+}
+
+/// After a restart: queue every meeting that did not finish.
+fn resume(srv: &Server) -> anyhow::Result<()> {
+    let Ok(dirs) = std::fs::read_dir(srv.data.join("users")) else { return Ok(()) };
+    for d in dirs.flatten() {
+        let user = srv.user(&d.file_name().to_string_lossy())?;
+        let list = db::unfinished(&user.db.lock().unwrap())?;
+        for (id, _) in list {
+            srv.enqueue(&user, &id);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let data = PathBuf::from(std::env::var("KATIP_DATA").unwrap_or_else(|_| "data".into()));
+    let web = PathBuf::from(std::env::var("KATIP_WEB").unwrap_or_else(|_| "web".into()));
+    let addr = std::env::var("KATIP_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
+    std::fs::create_dir_all(&data)?;
+    let (queue, rx) = mpsc::unbounded_channel();
+    let srv = Arc::new(Server {
+        accounts: Mutex::new(accounts::open(&data.join("accounts.db"))?),
+        data,
+        users: Mutex::new(HashMap::new()),
+        events: broadcast::channel(256).0,
+        queue,
+        invite: std::env::var("KATIP_INVITE").ok().filter(|s| !s.trim().is_empty()),
+        #[cfg(feature = "voice")]
+        voice: match std::env::var("KATIP_VOICE_MODEL") {
+            Ok(m) => Some(voice::Extractor::load(&m)?),
+            Err(_) => None,
+        },
+    });
+    spawn_worker(srv.clone(), rx);
+    resume(&srv)?;
+
+    let cors = tower_http::cors::CorsLayer::new()
+        .allow_origin(tower_http::cors::Any)
+        .allow_methods(tower_http::cors::Any)
+        .allow_headers(tower_http::cors::Any);
+    let app = Router::new()
+        .route("/api/auth/register", post(register))
+        .route("/api/auth/login", post(login))
+        .route("/api/auth/logout", post(logout))
+        .route("/api/auth/me", get(me))
+        .route("/api/rpc/{cmd}", post(rpc_handler))
+        .route("/api/upload", post(upload).layer(DefaultBodyLimit::disable()))
+        .route("/api/events", get(events))
+        .layer(cors)
+        .fallback_service(ServeDir::new(&web).fallback(ServeFile::new(web.join("index.html"))))
+        .with_state(srv);
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    println!("katip-server listening on {addr}");
+    axum::serve(listener, app).await?;
+    Ok(())
+}

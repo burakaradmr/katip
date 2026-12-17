@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 260">
+  <defs>
+    <clipPath id="k"><rect width="260" height="260" rx="62"/></clipPath>
+  </defs>
+  <g>
+    <rect width="260" height="260" fill="#FAE5A1"/>
+    <path d="M0 92 Q0 52 40 52 L220 68 Q260 72 260 112 V260 H0 Z" fill="#9F86F7"/>
+    <path d="M0 192 Q0 152 42 148 L205 130 C238 126 260 150 260 182 V260 H0 Z" fill="#000"/>
+    <path d="M34 203 L60 229 L104 183" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

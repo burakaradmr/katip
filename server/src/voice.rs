@@ -1,0 +1,245 @@
+//! Voice fingerprints. Each speaker of a meeting gets an embedding of their voice; naming a
+//! speaker adds it to that person's voiceprint (a running mean); later meetings match
+//! unnamed speakers against the voiceprints.
+
+use anyhow::{Context, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::io::{Read, Seek, SeekFrom};
+#[cfg(feature = "voice")]
+use std::sync::Mutex;
+
+/// Cosine similarity a voice must reach to be named automatically. Conservative: a missed
+/// match costs one click, a wrong one puts words in someone else's mouth.
+pub const THRESHOLD: f32 = 0.62;
+const MAX_SECONDS: usize = 30;
+const MIN_SECONDS: f32 = 2.0;
+const RATE: usize = 16_000;
+
+fn to_blob(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+fn from_blob(b: &[u8]) -> Vec<f32> {
+    b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+}
+
+fn normalize(mut v: Vec<f32>) -> Vec<f32> {
+    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if n > 0.0 {
+        v.iter_mut().for_each(|x| *x /= n);
+    }
+    v
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// Up to MAX_SECONDS of one speaker's audio (their channel, their segments) from a 16 kHz WAV.
+fn speaker_samples(wav: &str, channel: i64, segments: &[(i64, i64)]) -> Result<Vec<f32>> {
+    let mut f = std::fs::File::open(wav).context("kayıt açılamadı")?;
+    let mut h = [0u8; 44];
+    f.read_exact(&mut h)?;
+    let channels = u16::from_le_bytes([h[22], h[23]]) as usize;
+    let ch = (channel as usize).min(channels - 1);
+    let mut out = Vec::new();
+    for &(start, end) in segments {
+        // Skip the edges of each turn, where voices overlap.
+        let (a, b) = ((start + 150) as usize * RATE / 1000, (end - 150).max(0) as usize * RATE / 1000);
+        if b <= a + RATE / 2 {
+            continue;
+        }
+        let frames = b - a;
+        f.seek(SeekFrom::Start(44 + (a * channels * 2) as u64))?;
+        let mut buf = vec![0u8; frames * channels * 2];
+        let n = f.read(&mut buf)?;
+        out.extend(buf[..n - n % (channels * 2)].chunks_exact(channels * 2).map(|fr| {
+            i16::from_le_bytes([fr[ch * 2], fr[ch * 2 + 1]]) as f32 / 32768.0
+        }));
+        if out.len() >= MAX_SECONDS * RATE {
+            out.truncate(MAX_SECONDS * RATE);
+            break;
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "voice")]
+pub struct Extractor(Mutex<sherpa_rs::speaker_id::EmbeddingExtractor>);
+
+#[cfg(feature = "voice")]
+impl Extractor {
+    pub fn load(model: &str) -> Result<Self> {
+        let ex = sherpa_rs::speaker_id::EmbeddingExtractor::new(sherpa_rs::speaker_id::ExtractorConfig {
+            model: model.into(),
+            num_threads: Some(2),
+            ..Default::default()
+        })
+        .map_err(|e| anyhow::anyhow!("ses izi modeli yüklenemedi: {e}"))?;
+        Ok(Self(Mutex::new(ex)))
+    }
+
+    fn embed(&self, samples: Vec<f32>) -> Result<Vec<f32>> {
+        self.0.lock().unwrap().compute_speaker_embedding(samples, RATE as u32).map_err(|e| anyhow::anyhow!("{e}"))
+    }
+}
+
+/// Computes and stores an embedding for every speaker of the meeting with enough speech.
+#[cfg(feature = "voice")]
+pub fn embed_meeting(ex: &Extractor, db: &Mutex<Connection>, meeting: &str) -> Result<()> {
+    let (wav, speakers) = {
+        let conn = db.lock().unwrap();
+        let wav: String = conn.query_row("SELECT audio_path FROM meetings WHERE id = ?1", [meeting], |r| r.get(0))?;
+        let mut st = conn.prepare("SELECT id, channel FROM speakers WHERE meeting_id = ?1")?;
+        let sp: Vec<(String, i64)> = st.query_map([meeting], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut st = conn.prepare("SELECT start_ms, end_ms FROM segments WHERE speaker_id = ?1 ORDER BY end_ms - start_ms DESC")?;
+        let mut out = Vec::new();
+        for (id, ch) in sp {
+            let segs: Vec<(i64, i64)> = st.query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            out.push((id, ch, segs));
+        }
+        (wav, out)
+    };
+    for (id, ch, segs) in speakers {
+        let samples = speaker_samples(&wav, ch, &segs)?;
+        if (samples.len() as f32) < MIN_SECONDS * RATE as f32 {
+            continue;
+        }
+        let e = normalize(ex.embed(samples)?);
+        db.lock().unwrap().execute("UPDATE speakers SET embedding = ?2 WHERE id = ?1", params![id, to_blob(&e)])?;
+    }
+    Ok(())
+}
+
+/// Names unnamed speakers whose voice matches a person's voiceprint, best matches first,
+/// each person at most once per meeting.
+pub fn match_meeting(conn: &Connection, meeting: &str) -> Result<usize> {
+    let prints: Vec<(String, Vec<f32>)> = conn
+        .prepare("SELECT person_id, embedding FROM voiceprints")?
+        .query_map([], |r| Ok((r.get(0)?, from_blob(&r.get::<_, Vec<u8>>(1)?))))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut taken: Vec<String> = conn
+        .prepare("SELECT person_id FROM speakers WHERE meeting_id = ?1 AND person_id IS NOT NULL")?
+        .query_map([meeting], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let speakers: Vec<(String, Vec<f32>)> = conn
+        .prepare("SELECT id, embedding FROM speakers WHERE meeting_id = ?1 AND person_id IS NULL AND embedding IS NOT NULL")?
+        .query_map([meeting], |r| Ok((r.get(0)?, from_blob(&r.get::<_, Vec<u8>>(1)?))))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut pairs: Vec<(f32, &str, &str)> = speakers
+        .iter()
+        .flat_map(|(s, e)| prints.iter().map(move |(p, v)| (cosine(e, v), s.as_str(), p.as_str())))
+        .filter(|(score, _, _)| *score >= THRESHOLD)
+        .collect();
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut named: Vec<&str> = Vec::new();
+    for (_, speaker, person) in pairs {
+        if named.contains(&speaker) || taken.iter().any(|t| t == person) {
+            continue;
+        }
+        conn.execute(
+            "UPDATE speakers SET person_id = ?2, match = 'auto', updated_at = ?3 WHERE id = ?1",
+            params![speaker, person, crate::db::now_ms()],
+        )?;
+        named.push(speaker);
+        taken.push(person.to_string());
+    }
+    Ok(named.len())
+}
+
+/// After the user names a speaker: fold that voice into the person's voiceprint.
+pub fn enroll(conn: &Connection, speaker: &str) -> Result<()> {
+    let row: Option<(Option<String>, Option<Vec<u8>>)> = conn
+        .query_row("SELECT person_id, embedding FROM speakers WHERE id = ?1", [speaker], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((Some(person), Some(blob))) = row else { return Ok(()) };
+    let e = from_blob(&blob);
+    let old: Option<(Vec<u8>, i64)> = conn
+        .query_row("SELECT embedding, samples FROM voiceprints WHERE person_id = ?1", [&person], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let (mean, n) = match old {
+        Some((b, n)) => {
+            let v = from_blob(&b);
+            (normalize(v.iter().zip(&e).map(|(a, x)| a * n as f32 + x).collect()), n + 1)
+        }
+        None => (e, 1),
+    };
+    conn.execute(
+        "INSERT INTO voiceprints (person_id, embedding, samples, updated_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(person_id) DO UPDATE SET embedding = ?2, samples = ?3, updated_at = ?4",
+        params![person, to_blob(&mean), n, crate::db::now_ms()],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+
+    fn speaker(conn: &Connection, meeting: &str, label: i64, e: &[f32]) -> String {
+        let id = db::new_id();
+        conn.execute(
+            "INSERT INTO speakers (id, meeting_id, channel, label, created_at, updated_at, embedding) VALUES (?1, ?2, 0, ?3, 0, 0, ?4)",
+            params![id, meeting, label, to_blob(&normalize(e.to_vec()))],
+        )
+        .unwrap();
+        id
+    }
+
+    #[test]
+    fn named_voice_is_recognized_in_the_next_meeting() {
+        let conn = db::open(&tempfile::tempdir().unwrap().keep().join("k.db")).unwrap();
+        for m in ["m1", "m2"] {
+            db::create_meeting(&conn, m, "in_person", "").unwrap();
+        }
+        let ahmet = speaker(&conn, "m1", 0, &[1.0, 0.1, 0.0]);
+        let ayse = speaker(&conn, "m1", 1, &[0.0, 1.0, 0.1]);
+        db::name_speaker(&conn, &ahmet, "Ahmet").unwrap();
+        enroll(&conn, &ahmet).unwrap();
+        db::name_speaker(&conn, &ayse, "Ayşe").unwrap();
+        enroll(&conn, &ayse).unwrap();
+
+        // Next meeting: Ahmet's voice again, a stranger, and nobody else.
+        let again = speaker(&conn, "m2", 0, &[0.95, 0.15, 0.05]);
+        let stranger = speaker(&conn, "m2", 1, &[0.0, 0.0, 1.0]);
+        assert_eq!(match_meeting(&conn, "m2").unwrap(), 1);
+        let name = |s: &str| -> Option<String> {
+            conn.query_row("SELECT p.name FROM speakers s LEFT JOIN people p ON p.id = s.person_id WHERE s.id = ?1", [s], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(name(&again).as_deref(), Some("Ahmet"));
+        assert_eq!(name(&stranger), None);
+    }
+
+    #[test]
+    fn one_person_is_matched_once_per_meeting() {
+        let conn = db::open(&tempfile::tempdir().unwrap().keep().join("k.db")).unwrap();
+        for m in ["m1", "m2"] {
+            db::create_meeting(&conn, m, "in_person", "").unwrap();
+        }
+        let a = speaker(&conn, "m1", 0, &[1.0, 0.0]);
+        db::name_speaker(&conn, &a, "Ahmet").unwrap();
+        enroll(&conn, &a).unwrap();
+        let close = speaker(&conn, "m2", 0, &[1.0, 0.05]);
+        let closer = speaker(&conn, "m2", 1, &[1.0, 0.01]);
+        assert_eq!(match_meeting(&conn, "m2").unwrap(), 1);
+        let pid = |s: &str| -> Option<String> { conn.query_row("SELECT person_id FROM speakers WHERE id = ?1", [s], |r| r.get(0)).unwrap() };
+        assert!(pid(&closer).is_some(), "the best match wins");
+        assert!(pid(&close).is_none());
+    }
+
+    #[test]
+    fn reads_one_channel_of_a_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.wav");
+        // 2 s stereo: left = +1000, right = -1000.
+        let mut w = crate::wav::WavWriter::create(&path, 16_000, 2).unwrap();
+        let frames: Vec<i16> = (0..32_000).flat_map(|_| [1000i16, -1000]).collect();
+        w.write_samples(&frames).unwrap();
+        w.finish().unwrap();
+        let s = speaker_samples(path.to_str().unwrap(), 1, &[(0, 2000)]).unwrap();
+        assert_eq!(s.len(), (2000 - 300) * 16);
+        assert!(s.iter().all(|x| (*x + 1000.0 / 32768.0).abs() < 1e-6));
+    }
+}

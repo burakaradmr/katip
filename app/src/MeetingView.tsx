@@ -1,0 +1,684 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { getAccount, isTauri, listen } from "@/bridge";
+import { AnimatePresence, motion } from "framer-motion";
+import { Article, ChatsCircle, CheckSquare, NotePencil, Sparkle } from "@phosphor-icons/react";
+import {
+  BrainIcon,
+  CheckIcon,
+  CopyIcon,
+  Loader2Icon,
+  PencilIcon,
+  PlayIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  ReplaceIcon,
+  Trash2Icon,
+  XIcon,
+} from "lucide-react";
+import { api, formatClock, formatDate, MeetingDetail, Segment, Speaker, Tag, Template } from "@/api";
+import { renderMarkdown } from "@/markdown";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Card, CardContent } from "@/components/ui/card";
+import { ExpandingTabList } from "@/components/ui/expanding-tabs";
+import { EmptyState, FadeIn, SELECT, SPRING, StatusBadge } from "@/components/app-ui";
+import { ChatPanel } from "./ChatPanel";
+
+type Tab = "summary" | "transcript" | "tasks" | "scratchpad" | "ask";
+
+const STAGES: { key: keyof MeetingDetail; label: string }[] = [
+  { key: "transcript_status", label: "Yazıya döküm" },
+  { key: "speakers_status", label: "Konuşmacılar" },
+  { key: "summary_status", label: "Özet" },
+  { key: "tasks_status", label: "Görevler" },
+];
+
+export function MeetingView(props: { id: string; isRecording: boolean; onDeleted: () => void; onChanged: () => void }) {
+  const { id } = props;
+  const [m, setM] = useState<MeetingDetail | null>(null);
+  const [segments, setSegments] = useState<Segment[]>([]);
+  const [tab, setTab] = useState<Tab>(props.isRecording ? "scratchpad" : "summary");
+  const [error, setError] = useState<string | null>(null);
+  const wasRecording = useRef(props.isRecording);
+
+  useEffect(() => {
+    if (wasRecording.current && !props.isRecording) setTab("summary");
+    wasRecording.current = props.isRecording;
+  }, [props.isRecording]);
+
+  const load = useCallback(async () => {
+    try {
+      const d = await api.getMeeting(id);
+      setM(d);
+      if (d && d.transcript_status === "done") setSegments(await api.getTranscript(id));
+    } catch (e) {
+      setError(String(e));
+    }
+  }, [id]);
+
+  useEffect(() => {
+    load();
+    const un = listen<string>("meeting:status", (e) => e.payload === id && load());
+    const un2 = listen("recording:changed", () => load());
+    return () => {
+      un.then((f) => f());
+      un2.then((f) => f());
+    };
+  }, [id, load]);
+
+  if (!m) return <p className="text-sm text-muted-foreground">{error ?? "Yükleniyor…"}</p>;
+
+  const run = async (fn: () => Promise<unknown>) => {
+    setError(null);
+    try {
+      await fn();
+      await load();
+      props.onChanged();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const processing = m.status !== "ready" && !props.isRecording;
+  const openTasks = m.tasks.filter((t) => !t.done).length;
+
+  return (
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-5">
+      <FadeIn className="flex flex-col gap-3">
+        <EditableTitle value={m.title} onSave={(v) => run(() => api.updateMeeting(id, "title", v))} />
+        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <span>{formatDate(m.started_at)}</span>
+          {m.ended_at && <span className="tabular-nums">· {formatClock(m.ended_at - m.started_at)}</span>}
+          {m.source === "in_person" && <span>· yüz yüze</span>}
+          <StatusBadge status={m.status} />
+          {m.stt_provider === "demo" && <Badge variant="outline">demo transkript</Badge>}
+        </div>
+        <Speakers speakers={m.speakers} onNamed={() => run(async () => {})} />
+        <Tags tags={m.tags} onAdd={(name) => run(() => api.tagMeeting(id, name))} onRemove={(tagId) => run(() => api.untagMeeting(id, tagId))} />
+        <div className="flex flex-wrap items-center gap-2">
+          {m.status === "ready" && isTauri && !getAccount() &&
+            (m.brain_source ? (
+              <Badge variant="secondary" className="gap-1.5" title={m.brain_source}>
+                <BrainIcon className="size-3" /> Beyinde
+              </Badge>
+            ) : (
+              <Button size="sm" variant="outline" onClick={() => run(() => api.addToBrain(id))}>
+                <BrainIcon /> Beyne ekle
+              </Button>
+            ))}
+          {m.status === "ready" && <FindReplace onRun={(f, r, v) => run(() => api.replaceInMeeting(id, f, r, v))} />}
+          {m.status === "ready" && (
+            <Button size="sm" variant="ghost" onClick={() => run(() => api.rerun(id, "summary"))}>
+              <RefreshCwIcon /> Notları yeniden yaz
+            </Button>
+          )}
+          {!props.isRecording && <DeleteButton onConfirm={() => api.deleteMeeting(id).then(props.onDeleted)} />}
+        </div>
+      </FadeIn>
+
+      <AnimatePresence>
+        {error && (
+          <motion.p initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
+            {error}
+          </motion.p>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {processing && (
+          <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, height: 0, marginTop: -20 }} transition={SPRING}>
+            <Card className="shadow-none dark:ring-0" size="sm">
+              <CardContent className="flex flex-wrap items-center gap-x-6 gap-y-2">
+                {STAGES.map((s) => (
+                  <Stage key={s.key} label={s.label} status={m[s.key] as string} />
+                ))}
+                {m.status === "failed" && (
+                  <div className="flex w-full items-center justify-between gap-3 border-t pt-2">
+                    <p className="text-sm text-destructive">{m.error}</p>
+                    <Button size="sm" onClick={() => run(() => api.rerun(id))}>
+                      Tekrar dene
+                    </Button>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <ExpandingTabList
+        ariaLabel="Toplantı sekmeleri"
+        className="self-start"
+        value={tab}
+        onValueChange={(v) => setTab(v as Tab)}
+        tabs={[
+          { value: "summary", label: "Özet", icon: Article },
+          { value: "transcript", label: "Transkript", icon: ChatsCircle },
+          { value: "tasks", label: "Görevler", icon: CheckSquare, badge: openTasks },
+          { value: "scratchpad", label: "Not defteri", icon: NotePencil },
+          { value: "ask", label: "Sor", icon: Sparkle },
+        ]}
+      />
+
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.section
+          key={tab}
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -4 }}
+          transition={{ duration: 0.16 }}
+          className="selectable"
+        >
+          {tab === "summary" && (
+            <div className="flex flex-col gap-3">
+              {m.status === "ready" && <TemplatePicker value={m.template_id} onChange={(t) => run(() => api.applyTemplate(id, t))} />}
+              <Summary m={m} onSave={(v) => run(() => api.updateMeeting(id, "summary_md", v))} />
+            </div>
+          )}
+          {tab === "transcript" &&
+            (segments.length ? (
+              <Transcript segments={segments} />
+            ) : (
+              <EmptyState icon={<ChatsCircle />} title="Transkript henüz yok">
+                {props.isRecording ? "Kayıt bitince hazırlanır." : "İşleme bitince burada görünür."}
+              </EmptyState>
+            ))}
+          {tab === "tasks" && (
+            <TaskList
+              tasks={m.tasks}
+              onToggle={(t, done) => run(() => api.setTaskDone(t, done))}
+              onEdit={(t, text) => run(() => api.editTask(t, text))}
+              onAdd={(text) => run(() => api.addTask(id, text))}
+            />
+          )}
+          {tab === "scratchpad" && <Scratchpad initial={m.scratchpad_md} onSave={(v) => api.updateMeeting(id, "scratchpad_md", v)} />}
+          {tab === "ask" && <ChatPanel meetingId={id} />}
+        </motion.section>
+      </AnimatePresence>
+    </div>
+  );
+}
+
+function Stage({ label, status }: { label: string; status: string }) {
+  return (
+    <div className={cn("flex items-center gap-2 text-sm", status === "pending" ? "text-muted-foreground" : "text-foreground")}>
+      <span className="grid size-4 place-items-center">
+        <AnimatePresence mode="popLayout" initial={false}>
+          <motion.span key={status} initial={{ scale: 0.4, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.4, opacity: 0 }} transition={SPRING}>
+            {status === "running" ? (
+              <Loader2Icon className="size-4 animate-spin" />
+            ) : status === "done" ? (
+              <span className="grid size-4 place-items-center rounded-full bg-emerald-500 text-white">
+                <CheckIcon className="size-3" strokeWidth={3} />
+              </span>
+            ) : status === "failed" ? (
+              <span className="grid size-4 place-items-center rounded-full bg-destructive text-white">
+                <XIcon className="size-3" strokeWidth={3} />
+              </span>
+            ) : (
+              <span className="block size-3 rounded-full border-2 border-muted-foreground/40" />
+            )}
+          </motion.span>
+        </AnimatePresence>
+      </span>
+      {label}
+    </div>
+  );
+}
+
+function EditableTitle(props: { value: string; onSave: (v: string) => void }) {
+  const [v, setV] = useState(props.value);
+  useEffect(() => {
+    setV(props.value);
+  }, [props.value]);
+  return (
+    <input
+      aria-label="Başlık"
+      className="w-full rounded-md bg-transparent font-heading text-2xl font-semibold tracking-tight outline-none transition-colors hover:bg-muted/50 focus:bg-muted/50 -mx-1 px-1"
+      value={v}
+      onChange={(e) => setV(e.target.value)}
+      onBlur={() => v.trim() && v !== props.value && props.onSave(v.trim())}
+      onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+    />
+  );
+}
+
+function DeleteButton({ onConfirm }: { onConfirm: () => void }) {
+  const [armed, setArmed] = useState(false);
+  return (
+    <Button
+      size="sm"
+      variant={armed ? "destructive" : "ghost"}
+      className={armed ? "" : "text-muted-foreground"}
+      onClick={() => {
+        if (armed) return onConfirm();
+        setArmed(true);
+        setTimeout(() => setArmed(false), 3000);
+      }}
+    >
+      <Trash2Icon /> {armed ? "Ses kaydıyla birlikte silinsin mi?" : "Sil"}
+    </Button>
+  );
+}
+
+function Summary(props: { m: MeetingDetail; onSave: (v: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(props.m.summary_md ?? "");
+  const [copied, setCopied] = useState(false);
+  if (!props.m.summary_md)
+    return (
+      <EmptyState icon={<Article />} title="Özet henüz yok">
+        Kayıt bitince yazıya döküm ve özet otomatik hazırlanır.
+      </EmptyState>
+    );
+  return (
+    <Card className="shadow-none dark:ring-0">
+      <CardContent className="flex flex-col gap-3">
+        <div className="flex justify-end gap-1.5">
+          {editing ? (
+            <>
+              <Button size="sm" onClick={() => (props.onSave(draft), setEditing(false))}>
+                <CheckIcon /> Kaydet
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+                Vazgeç
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  navigator.clipboard.writeText(props.m.summary_md ?? "");
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                }}
+              >
+                {copied ? <CheckIcon /> : <CopyIcon />} {copied ? "Kopyalandı" : "Kopyala"}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => (setDraft(props.m.summary_md ?? ""), setEditing(true))}>
+                <PencilIcon /> Düzenle
+              </Button>
+            </>
+          )}
+        </div>
+        {editing ? (
+          <textarea
+            className="min-h-80 w-full resize-y rounded-lg border border-input bg-transparent p-3 font-mono text-sm leading-relaxed outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+        ) : (
+          <article className="prose text-sm" dangerouslySetInnerHTML={{ __html: renderMarkdown(props.m.summary_md) }} />
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function Transcript(props: { segments: Segment[] }) {
+  // Consecutive lines from the same speaker are shown as one block.
+  const blocks: Segment[][] = [];
+  for (const s of props.segments) {
+    const last = blocks[blocks.length - 1];
+    if (last && last[0].speaker_id === s.speaker_id) last.push(s);
+    else blocks.push([s]);
+  }
+  return (
+    <div className="flex flex-col gap-1">
+      {blocks.map((b, i) => (
+        <motion.div
+          key={b[0].id}
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ ...SPRING, delay: Math.min(i, 12) * 0.02 }}
+          className="flex gap-3 rounded-lg px-2 py-2 hover:bg-muted/40"
+        >
+          <span
+            className={cn(
+              "mt-0.5 grid size-7 shrink-0 place-items-center rounded-full text-xs font-semibold",
+              b[0].channel === 0 ? "bg-foreground text-background" : "bg-muted text-foreground",
+            )}
+          >
+            {b[0].speaker_name.slice(0, 1).toLocaleUpperCase("tr")}
+          </span>
+          <div className="flex-1">
+            <div className="flex items-baseline gap-2">
+              <span className="text-sm font-medium">{b[0].speaker_name}</span>
+              <span className="font-mono text-xs text-muted-foreground tabular-nums">{formatClock(b[0].start_ms)}</span>
+            </div>
+            <p className="text-sm leading-relaxed text-foreground/90">{b.map((s) => s.text).join(" ")}</p>
+          </div>
+        </motion.div>
+      ))}
+    </div>
+  );
+}
+
+function Scratchpad(props: { initial: string; onSave: (v: string) => Promise<void> }) {
+  const [v, setV] = useState(props.initial);
+  const [saved, setSaved] = useState(true);
+  const timer = useRef<number | undefined>(undefined);
+  return (
+    <div className="flex flex-col gap-2">
+      <textarea
+        className="min-h-80 w-full resize-y rounded-xl border border-input bg-transparent p-4 text-sm leading-relaxed outline-none focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+        placeholder="Toplantı sırasında kendi notlarını yaz. Özete girmez ama özet yazılırken dikkate alınır."
+        value={v}
+        onChange={(e) => {
+          const next = e.target.value;
+          setV(next);
+          setSaved(false);
+          clearTimeout(timer.current);
+          timer.current = window.setTimeout(() => props.onSave(next).then(() => setSaved(true)), 600);
+        }}
+      />
+      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        {saved ? <CheckIcon className="size-3" /> : <Loader2Icon className="size-3 animate-spin" />}
+        {saved ? "Kaydedildi" : "Kaydediliyor…"}
+      </p>
+    </div>
+  );
+}
+
+function TaskList(props: {
+  tasks: MeetingDetail["tasks"];
+  onToggle: (id: string, done: boolean) => void;
+  onEdit: (id: string, text: string) => void;
+  onAdd: (text: string) => void;
+}) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [newText, setNewText] = useState("");
+  return (
+    <Card className="gap-0 py-1 shadow-none dark:ring-0">
+      <ul className="flex flex-col">
+        <AnimatePresence initial={false}>
+          {props.tasks.map((t) => (
+            <motion.li
+              key={t.id}
+              layout
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={SPRING}
+              className="group flex items-center gap-3 border-b px-4 py-2.5 last:border-b-0"
+            >
+              <input type="checkbox" className="size-4 accent-foreground" checked={t.done} onChange={(e) => props.onToggle(t.id, e.target.checked)} aria-label="Tamamlandı" />
+              {editing === t.id ? (
+                <input
+                  autoFocus
+                  className="flex-1 bg-transparent text-sm outline-none"
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onBlur={() => (props.onEdit(t.id, draft), setEditing(null))}
+                  onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+                />
+              ) : (
+                <span
+                  className={cn("flex-1 text-sm transition-colors", t.done && "text-muted-foreground line-through")}
+                  onDoubleClick={() => (setEditing(t.id), setDraft(t.text))}
+                  title="Düzenlemek için çift tıkla"
+                >
+                  {t.text}
+                </span>
+              )}
+              {t.assignee && <Badge variant="outline">{t.assignee}</Badge>}
+              <button
+                className="text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-foreground"
+                title="Sil"
+                onClick={() => props.onEdit(t.id, "")}
+              >
+                <XIcon className="size-4" />
+              </button>
+            </motion.li>
+          ))}
+        </AnimatePresence>
+        <li className="flex items-center gap-3 px-4 py-2.5">
+          <PlusIcon className="size-4 text-muted-foreground" />
+          <form
+            className="flex-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (newText.trim()) props.onAdd(newText);
+              setNewText("");
+            }}
+          >
+            <input className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground" placeholder="Görev ekle" value={newText} onChange={(e) => setNewText(e.target.value)} />
+          </form>
+        </li>
+      </ul>
+    </Card>
+  );
+}
+
+function TemplatePicker(props: { value: string | null; onChange: (id: string | null) => void }) {
+  const [list, setList] = useState<Template[]>([]);
+  useEffect(() => {
+    api.listTemplates().then(setList);
+  }, []);
+  return (
+    <label className="flex items-center gap-2 text-sm text-muted-foreground">
+      Şablon
+      <select className={cn(SELECT, "w-auto text-foreground")} value={props.value ?? ""} onChange={(e) => props.onChange(e.target.value || null)}>
+        <option value="">Varsayılan</option>
+        {list.map((t) => (
+          <option key={t.id} value={t.id}>
+            {t.title}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function Tags(props: { tags: Tag[]; onAdd: (name: string) => void; onRemove: (id: string) => void }) {
+  const [all, setAll] = useState<Tag[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  useEffect(() => {
+    if (adding) api.listTags().then(setAll);
+  }, [adding]);
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <AnimatePresence initial={false}>
+        {props.tags.map((t) => (
+          <motion.span key={t.id} layout initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.85 }} transition={SPRING}>
+            <Badge variant="secondary" className="gap-1 pr-1">
+              # {t.name}
+              <button className="rounded-sm text-muted-foreground hover:text-foreground" aria-label="Etiketi kaldır" onClick={() => props.onRemove(t.id)}>
+                <XIcon className="size-3" />
+              </button>
+            </Badge>
+          </motion.span>
+        ))}
+      </AnimatePresence>
+      {adding ? (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (name.trim()) props.onAdd(name.trim());
+            setName("");
+            setAdding(false);
+          }}
+        >
+          <Input
+            autoFocus
+            list="all-tags"
+            placeholder="Etiket"
+            className="h-6 w-36 rounded-full text-xs"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onBlur={() => !name && setAdding(false)}
+          />
+          <datalist id="all-tags">
+            {all.map((t) => (
+              <option key={t.id} value={t.name} />
+            ))}
+          </datalist>
+        </form>
+      ) : (
+        <Button size="xs" variant="ghost" className="text-muted-foreground" onClick={() => setAdding(true)}>
+          <PlusIcon /> Etiket
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function FindReplace(props: { onRun: (find: string, replace: string, vocab: boolean) => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [find, setFind] = useState("");
+  const [replace, setReplace] = useState("");
+  const [vocab, setVocab] = useState(true);
+  return (
+    <AnimatePresence mode="popLayout" initial={false}>
+      {!open ? (
+        <motion.div key="btn" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+          <Button size="sm" variant="outline" onClick={() => setOpen(true)} title="Yanlış duyulan bir ismi her yerde düzelt">
+            <ReplaceIcon /> Bul ve değiştir
+          </Button>
+        </motion.div>
+      ) : (
+        <motion.form
+          key="form"
+          initial={{ opacity: 0, width: 0 }}
+          animate={{ opacity: 1, width: "auto" }}
+          exit={{ opacity: 0, width: 0 }}
+          transition={SPRING}
+          className="flex items-center gap-1.5 overflow-hidden"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            await props.onRun(find, replace, vocab);
+            setOpen(false);
+            setFind("");
+            setReplace("");
+          }}
+        >
+          <Input autoFocus placeholder="Bul" className="h-7 w-32" value={find} onChange={(e) => setFind(e.target.value)} />
+          <Input placeholder="Yerine" className="h-7 w-32" value={replace} onChange={(e) => setReplace(e.target.value)} />
+          <label className="flex items-center gap-1 whitespace-nowrap text-xs text-muted-foreground">
+            <input type="checkbox" className="accent-foreground" checked={vocab} onChange={(e) => setVocab(e.target.checked)} /> Sözlüğe ekle
+          </label>
+          <Button size="sm" disabled={!find}>
+            Değiştir
+          </Button>
+          <Button type="button" size="icon-sm" variant="ghost" onClick={() => setOpen(false)} aria-label="Vazgeç">
+            <XIcon />
+          </Button>
+        </motion.form>
+      )}
+    </AnimatePresence>
+  );
+}
+
+function Speakers(props: { speakers: Speaker[]; onNamed: () => void }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const [people, setPeople] = useState<string[]>([]);
+  useEffect(() => {
+    api.listPeople().then(setPeople);
+  }, [open]);
+  if (!props.speakers.length) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {props.speakers.map((s) => (
+        <div key={s.id} className="relative">
+          <button
+            onClick={() => setOpen(open === s.id ? null : s.id)}
+            className={cn(
+              "flex items-center gap-1.5 rounded-full border py-0.5 pr-2.5 pl-0.5 text-sm transition-colors hover:bg-muted",
+              !s.named && "border-dashed text-muted-foreground",
+            )}
+          >
+            <span className={cn("grid size-5 place-items-center rounded-full text-[10px] font-semibold", s.channel === 0 ? "bg-foreground text-background" : "bg-muted text-foreground")}>
+              {s.name.slice(0, 1).toLocaleUpperCase("tr")}
+            </span>
+            {s.name}
+          </button>
+          <AnimatePresence>
+            {open === s.id && (
+              <SpeakerPopover
+                speaker={s}
+                people={people}
+                onClose={() => setOpen(null)}
+                onDone={() => {
+                  setOpen(null);
+                  props.onNamed();
+                }}
+              />
+            )}
+          </AnimatePresence>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function SpeakerPopover(props: { speaker: Speaker; people: string[]; onDone: () => void; onClose: () => void }) {
+  const [name, setName] = useState(props.speaker.named ? props.speaker.name : "");
+  const [err, setErr] = useState<string | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const audio = useRef<HTMLAudioElement | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const down = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && props.onClose();
+    document.addEventListener("mousedown", down);
+    return () => {
+      document.removeEventListener("mousedown", down);
+      audio.current?.pause();
+    };
+  }, []);
+
+  async function play() {
+    try {
+      const buf = await api.getSpeakerClip(props.speaker.id);
+      const url = URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+      audio.current?.pause();
+      audio.current = new Audio(url);
+      audio.current.onended = () => setPlaying(false);
+      setPlaying(true);
+      await audio.current.play();
+    } catch (e) {
+      setErr(String(e));
+      setPlaying(false);
+    }
+  }
+
+  async function save() {
+    try {
+      await api.nameSpeaker(props.speaker.id, name);
+      props.onDone();
+    } catch (e) {
+      setErr(String(e));
+    }
+  }
+
+  return (
+    <motion.div
+      ref={ref}
+      initial={{ opacity: 0, y: 6, scale: 0.97 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 6, scale: 0.97 }}
+      transition={{ duration: 0.15 }}
+      className="absolute top-full left-0 z-30 mt-2 flex w-64 flex-col gap-2 rounded-xl border bg-popover p-3 text-popover-foreground shadow-lg"
+    >
+      <Button size="sm" variant="outline" onClick={play}>
+        {playing ? <Loader2Icon className="animate-spin" /> : <PlayIcon />} Örnek sesi dinle
+      </Button>
+      <Input autoFocus list="people" placeholder="Bu kim?" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} />
+      <datalist id="people">
+        {props.people.map((p) => (
+          <option key={p} value={p} />
+        ))}
+      </datalist>
+      <Button size="sm" onClick={save} disabled={!name.trim()}>
+        Kaydet
+      </Button>
+      {err && <p className="text-xs text-destructive">{err}</p>}
+    </motion.div>
+  );
+}

@@ -1,0 +1,146 @@
+// One `invoke`/`listen` for every place the UI runs:
+// - desktop, no account: Tauri commands on the local library (as before);
+// - desktop with an account, or a browser/iPhone: the Katip server over HTTP + server-sent events.
+// Recording stays on the device: Tauri's recorder on the desktop, MediaRecorder in a browser.
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { listen as tauriListen } from "@tauri-apps/api/event";
+import * as webrec from "./webrec";
+
+export const isTauri = "__TAURI_INTERNALS__" in window;
+
+export interface Account {
+  server: string;
+  token: string;
+  email: string;
+}
+
+const KEY = "katip.account";
+
+export function getAccount(): Account | null {
+  try {
+    return JSON.parse(localStorage.getItem(KEY) ?? "null");
+  } catch {
+    return null;
+  }
+}
+
+/** Saves (or clears) the account and restarts the UI on the new library. */
+export async function setAccount(a: Account | null) {
+  // The desktop recorder uploads from Rust (also when stopped from the tray), so it needs the account too.
+  if (isTauri) await tauriInvoke("set_account", { server: a?.server ?? null, token: a?.token ?? null });
+  if (a) localStorage.setItem(KEY, JSON.stringify(a));
+  else localStorage.removeItem(KEY);
+  location.reload();
+}
+
+/** In a browser the server is where the page came from. */
+export const defaultServer = isTauri ? "" : location.origin;
+
+const remote = () => getAccount() !== null;
+
+// Commands that always run on this device, never on the server.
+const DEVICE_COMMANDS = new Set([
+  "start_recording",
+  "stop_recording",
+  "recording_state",
+  "list_microphones",
+  "switch_microphone",
+  "show_main_window",
+  "check_claude_cli",
+  "list_vaults",
+  "check_vault",
+  "add_to_brain",
+]);
+
+export async function api<T>(path: string, init: RequestInit & { server?: string } = {}): Promise<T> {
+  const acc = getAccount();
+  const res = await fetch(`${init.server ?? acc?.server ?? defaultServer}${path}`, {
+    ...init,
+    headers: { ...(acc ? { Authorization: `Bearer ${acc.token}` } : {}), ...(init.headers ?? {}) },
+  });
+  if (res.status === 401 && acc) {
+    setAccount(null);
+  }
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({ error: res.statusText }));
+    throw body.error ?? `HTTP ${res.status}`;
+  }
+  return (res.headers.get("content-type") ?? "").includes("json") ? res.json() : (res.arrayBuffer() as Promise<T>);
+}
+
+// Desktop recordings live in the local library until uploaded; their screens read it there.
+const localIds = new Set<string>();
+
+export async function invoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+  const target = (args.id ?? args.meetingId) as string | undefined;
+  if (!remote() || (isTauri && (DEVICE_COMMANDS.has(cmd) || (target && localIds.has(target))))) {
+    const r = await tauriInvoke<T>(cmd, args);
+    if (isTauri && remote() && (cmd === "start_recording" || cmd === "recording_state")) {
+      const id = cmd === "start_recording" ? (r as string) : (r as { meeting_id: string } | null)?.meeting_id;
+      if (id) localIds.add(id);
+    }
+    return r;
+  }
+  if (isTauri && cmd === "get_settings") return tauriInvoke<T>(cmd, args);
+  if (isTauri && cmd === "save_settings") {
+    // Device settings (mic, vault) stay here; languages also go to the server, which processes.
+    await tauriInvoke(cmd, args);
+  }
+  if (!isTauri) {
+    // Browser recording: the server creates the meeting, the page records and uploads.
+    if (cmd === "recording_state") return webrec.state() as T;
+    if (cmd === "start_recording") {
+      const id = await rpc<string>("start_recording", args);
+      await webrec.start(id).catch(async (e) => {
+        await rpc("delete_meeting", { id }).catch(() => {});
+        throw e;
+      });
+      return id as T;
+    }
+    if (cmd === "stop_recording") return webrec.stop() as Promise<T>;
+  }
+  return rpc<T>(cmd, args);
+}
+
+function rpc<T>(cmd: string, args: Record<string, unknown>) {
+  return api<T>(`/api/rpc/${cmd}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(args),
+  });
+}
+
+// --- events -------------------------------------------------------------
+
+type Handler = (e: { payload: any }) => void;
+const handlers = new Map<string, Set<Handler>>();
+let source: EventSource | null = null;
+
+/** Delivers an event to this page's listeners (used by the web recorder too). */
+export function emit(name: string, payload?: unknown) {
+  handlers.get(name)?.forEach((h) => h({ payload }));
+}
+
+const SERVER_EVENTS = ["meeting:status", "app:error"];
+
+function connect() {
+  const acc = getAccount();
+  if (source || !acc) return;
+  source = new EventSource(`${acc.server}/api/events?token=${encodeURIComponent(acc.token)}`);
+  for (const name of SERVER_EVENTS) {
+    source.addEventListener(name, (e) => emit(name, JSON.parse((e as MessageEvent).data)));
+  }
+}
+
+export async function listen<T = unknown>(name: string, cb: (e: { payload: T }) => void): Promise<() => void> {
+  const h = cb as Handler;
+  if (!handlers.has(name)) handlers.set(name, new Set());
+  handlers.get(name)!.add(h);
+  if (remote()) connect();
+  // The desktop still emits recorder events locally.
+  const un = isTauri ? await tauriListen<T>(name, cb) : null;
+  return () => {
+    handlers.get(name)?.delete(h);
+    un?.();
+  };
+}

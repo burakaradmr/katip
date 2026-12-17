@@ -1,0 +1,450 @@
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { isTauri, listen } from "@/bridge";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  CheckSquareIcon,
+  LayoutDashboardIcon,
+  LayoutTemplateIcon,
+  MicIcon,
+  MinusIcon,
+  SearchIcon,
+  SettingsIcon,
+  SparklesIcon,
+  SquareIcon,
+  UsersIcon,
+  XIcon,
+} from "lucide-react";
+import { api, Device, formatClock, formatDate, MeetingRow, SetupStatus, Tag } from "@/api";
+import { cn } from "@/lib/utils";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { Button } from "@/components/ui/button";
+import { Separator } from "@/components/ui/separator";
+import { Badge } from "@/components/ui/badge";
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarInput,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuBadge,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+  SidebarTrigger,
+} from "@/components/ui/sidebar";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { SPRING, StatusDot, Toast } from "@/components/app-ui";
+import { MeetingView } from "./MeetingView";
+import { SettingsView } from "./SettingsView";
+import { ChatPanel } from "./ChatPanel";
+import { TasksView } from "./TasksView";
+import { TemplatesView } from "./TemplatesView";
+import { OverviewView } from "./OverviewView";
+
+export type View =
+  | { kind: "overview" }
+  | { kind: "meeting"; id: string }
+  | { kind: "chat" }
+  | { kind: "tasks" }
+  | { kind: "templates" }
+  | { kind: "settings" };
+
+const NAV: { kind: View["kind"]; title: string; icon: ReactNode }[] = [
+  { kind: "overview", title: "Genel bakış", icon: <LayoutDashboardIcon /> },
+  { kind: "chat", title: "Toplantılarına sor", icon: <SparklesIcon /> },
+  { kind: "tasks", title: "Görevler", icon: <CheckSquareIcon /> },
+  { kind: "templates", title: "Şablonlar", icon: <LayoutTemplateIcon /> },
+];
+
+export default function App() {
+  const [meetings, setMeetings] = useState<MeetingRow[]>([]);
+  const [query, setQuery] = useState("");
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [openTasks, setOpenTasks] = useState(0);
+  const [view, setView] = useState<View>({ kind: "overview" });
+  const [recording, setRecording] = useState<{ meeting_id: string; elapsed_ms: number } | null>(null);
+  const [setup, setSetup] = useState<SetupStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const isMobile = useIsMobile();
+
+  const refresh = useCallback(() => {
+    api.listMeetings(query, tagFilter).then(setMeetings).catch((e) => setError(String(e)));
+    api.listTags().then(setTags);
+    api.allTasks(false).then((t) => setOpenTasks(t.length));
+  }, [query, tagFilter]);
+
+  useEffect(() => {
+    const t = setTimeout(refresh, 150);
+    return () => clearTimeout(t);
+  }, [refresh]);
+
+  useEffect(() => {
+    api.recordingState().then(setRecording);
+    api.setupStatus().then(setSetup);
+    const un = [
+      listen("meeting:status", () => refresh()),
+      listen<string>("app:error", (e) => setError(e.payload)),
+      listen<{ from: string; to: string }>("meeting:uploaded", (e) => {
+        setView((v) => (v.kind === "meeting" && v.id === e.payload.from ? { kind: "meeting", id: e.payload.to } : v));
+        refresh();
+      }),
+      listen("recording:changed", () => {
+        api.recordingState().then(setRecording);
+        refresh();
+      }),
+    ];
+    return () => un.forEach((p) => p.then((f) => f()));
+  }, [refresh]);
+
+  async function start(source: "online" | "in_person") {
+    setError(null);
+    try {
+      const id = await api.startRecording(source);
+      setView({ kind: "meeting", id });
+      setRecording({ meeting_id: id, elapsed_ms: 0 });
+      refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  const demo = !!setup && (!setup.deepgram_key || (setup.llm_mode === "api" && !setup.anthropic_key));
+  const activeMeeting = view.kind === "meeting" ? meetings.find((m) => m.id === view.id) : undefined;
+  const crumb =
+    view.kind === "meeting"
+      ? { title: activeMeeting?.title ?? "Toplantı", icon: <MicIcon /> }
+      : view.kind === "settings"
+        ? { title: "Ayarlar", icon: <SettingsIcon /> }
+        : NAV.find((n) => n.kind === view.kind)!;
+  const viewKey = view.kind === "meeting" ? `meeting-${view.id}` : view.kind;
+
+  return (
+    <SidebarProvider className="relative h-svh overflow-clip">
+      <Sidebar collapsible="icon" variant="inset">
+        <SidebarHeader data-tauri-drag-region className="h-14 justify-center">
+          <SidebarMenuButton onClick={() => setView({ kind: "overview" })}>
+            <img src="/katip.svg" alt="" className="size-5 shrink-0" />
+            <span className="font-heading font-semibold tracking-tight">Katip</span>
+          </SidebarMenuButton>
+        </SidebarHeader>
+
+        <SidebarContent>
+          <SidebarGroup>
+            <AnimatePresence mode="popLayout" initial={false}>
+              {recording ? (
+                <motion.div key="rec" initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} transition={SPRING}>
+                  <RecordingCard
+                    elapsedStart={recording.elapsed_ms}
+                    onOpen={() => setView({ kind: "meeting", id: recording.meeting_id })}
+                    onStopped={(id) => {
+                      setRecording(null);
+                      setView({ kind: "meeting", id });
+                      refresh();
+                    }}
+                  />
+                </motion.div>
+              ) : (
+                <motion.div key="idle" initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} transition={SPRING}>
+                  <SidebarMenuItem className="flex items-center gap-2">
+                    <SidebarMenuButton
+                      tooltip="Kaydı başlat"
+                      onClick={() => start(isTauri ? "online" : "in_person")}
+                      className="min-w-8 bg-primary text-primary-foreground duration-200 ease-linear hover:bg-primary/90 hover:text-primary-foreground active:bg-primary/90 active:text-primary-foreground"
+                    >
+                      <MicIcon />
+                      <span>Kaydı başlat</span>
+                    </SidebarMenuButton>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          aria-label="Yüz yüze toplantı"
+                          onClick={() => start("in_person")}
+                          className={cn("size-8 group-data-[collapsible=icon]:hidden", !isTauri && "hidden")}
+                          size="icon"
+                          variant="outline"
+                        >
+                          <UsersIcon />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>Yüz yüze toplantı (sadece mikrofon)</TooltipContent>
+                    </Tooltip>
+                  </SidebarMenuItem>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </SidebarGroup>
+
+          <SidebarGroup>
+            <SidebarMenu>
+              {NAV.map((n) => (
+                <SidebarMenuItem key={n.kind}>
+                  <SidebarMenuButton tooltip={n.title} isActive={view.kind === n.kind} onClick={() => setView({ kind: n.kind } as View)}>
+                    {n.icon}
+                    <span>{n.title}</span>
+                  </SidebarMenuButton>
+                  {n.kind === "tasks" && openTasks > 0 && <SidebarMenuBadge>{openTasks}</SidebarMenuBadge>}
+                </SidebarMenuItem>
+              ))}
+            </SidebarMenu>
+          </SidebarGroup>
+
+          <SidebarGroup className="min-h-0 flex-1 group-data-[collapsible=icon]:hidden">
+            <SidebarGroupLabel>Toplantılar</SidebarGroupLabel>
+            <div className="relative px-0.5">
+              <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <SidebarInput placeholder="Toplantılarda ara…" value={query} onChange={(e) => setQuery(e.target.value)} className="pl-8" />
+            </div>
+            {tags.length > 0 && (
+              <div className="flex flex-wrap gap-1 px-0.5 pt-2">
+                {tags.map((t) => (
+                  <button key={t.id} onClick={() => setTagFilter(tagFilter === t.id ? null : t.id)} title={`${t.count} toplantı`}>
+                    <Badge variant={tagFilter === t.id ? "default" : "outline"} className="cursor-pointer">
+                      # {t.name}
+                    </Badge>
+                  </button>
+                ))}
+              </div>
+            )}
+            <SidebarMenu className="mt-2 min-h-0 overflow-y-auto">
+              <AnimatePresence initial={false}>
+                {meetings.map((m) => (
+                  <motion.li
+                    key={m.id}
+                    layout
+                    initial={{ opacity: 0, x: -6 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: -6 }}
+                    transition={SPRING}
+                    className="list-none"
+                  >
+                    <SidebarMenuButton
+                      size="lg"
+                      isActive={view.kind === "meeting" && view.id === m.id}
+                      onClick={() => setView({ kind: "meeting", id: m.id })}
+                      className="h-auto py-1.5"
+                    >
+                      <div className="flex min-w-0 flex-1 flex-col">
+                        <span className="truncate text-sm font-medium">{m.title}</span>
+                        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                          {m.status !== "ready" && <StatusDot status={m.status} />}
+                          {formatDate(m.started_at)}
+                          {m.ended_at && ` · ${formatClock(m.ended_at - m.started_at)}`}
+                        </span>
+                      </div>
+                    </SidebarMenuButton>
+                  </motion.li>
+                ))}
+              </AnimatePresence>
+              {meetings.length === 0 && (
+                <p className="px-2 py-3 text-xs text-muted-foreground">{query || tagFilter ? "Sonuç yok." : "Henüz toplantı yok."}</p>
+              )}
+            </SidebarMenu>
+          </SidebarGroup>
+        </SidebarContent>
+
+        <SidebarFooter>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton tooltip="Ayarlar" isActive={view.kind === "settings"} onClick={() => setView({ kind: "settings" })} className="text-muted-foreground">
+                <SettingsIcon />
+                <span>Ayarlar</span>
+              </SidebarMenuButton>
+              {demo && (
+                <SidebarMenuBadge>
+                  <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
+                    demo
+                  </Badge>
+                </SidebarMenuBadge>
+              )}
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarFooter>
+      </Sidebar>
+
+      <SidebarInset className="w-auto min-w-0 min-h-0 overflow-hidden md:peer-data-[variant=inset]:ml-0">
+        <header data-tauri-drag-region className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-3 border-b pl-4 pr-2 md:pl-6">
+          <SidebarTrigger />
+          <Separator orientation="vertical" className="mr-1 h-4 data-[orientation=vertical]:self-center" />
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.span
+              key={crumb.title}
+              initial={{ opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.15 }}
+              className="flex min-w-0 items-center gap-2 text-sm font-medium [&>svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-muted-foreground"
+            >
+              {crumb.icon}
+              <span className="truncate">{crumb.title}</span>
+            </motion.span>
+          </AnimatePresence>
+          {isTauri && !navigator.userAgent.includes("Mac") && <WindowControls />}
+        </header>
+
+        <div className={cn("flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto", isMobile && "pb-28")}>
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={viewKey}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
+              className="flex flex-1 flex-col gap-4 p-4 md:p-6"
+            >
+              {view.kind === "overview" && (
+                <OverviewView
+                  meetings={meetings}
+                  setup={setup}
+                  onOpenMeeting={(id) => setView({ kind: "meeting", id })}
+                  onNavigate={(kind) => setView({ kind } as View)}
+                />
+              )}
+              {view.kind === "meeting" && (
+                <MeetingView
+                  id={view.id}
+                  isRecording={recording?.meeting_id === view.id}
+                  onDeleted={() => {
+                    setView({ kind: "overview" });
+                    refresh();
+                  }}
+                  onChanged={refresh}
+                />
+              )}
+              {view.kind === "chat" && (
+                <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4">
+                  <ChatPanel meetingId={null} />
+                </div>
+              )}
+              {view.kind === "tasks" && <TasksView onOpenMeeting={(id) => setView({ kind: "meeting", id })} onChanged={refresh} />}
+              {view.kind === "templates" && <TemplatesView />}
+              {view.kind === "settings" && <SettingsView onSaved={() => api.setupStatus().then(setSetup)} />}
+            </motion.div>
+          </AnimatePresence>
+        </div>
+      </SidebarInset>
+      {isMobile && (
+        // On a phone the sidebar is a sheet: keep the record control in reach.
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t bg-background/90 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
+          {recording ? (
+            <RecordingCard
+              elapsedStart={recording.elapsed_ms}
+              onOpen={() => setView({ kind: "meeting", id: recording.meeting_id })}
+              onStopped={(id) => {
+                setRecording(null);
+                setView({ kind: "meeting", id });
+                refresh();
+              }}
+            />
+          ) : (
+            <Button size="lg" className="h-12 w-full text-base" onClick={() => start(isTauri ? "online" : "in_person")}>
+              <MicIcon /> Kaydı başlat
+            </Button>
+          )}
+        </div>
+      )}
+      <Toast message={error} onClose={() => setError(null)} />
+    </SidebarProvider>
+  );
+}
+
+function RecordingCard(props: { elapsedStart: number; onOpen: () => void; onStopped: (id: string) => void }) {
+  const [elapsed, setElapsed] = useState(props.elapsedStart);
+  const [levels, setLevels] = useState({ mic: 0, system: 0 });
+  const [busy, setBusy] = useState(false);
+  const [armed, setArmed] = useState(false);
+  const [mics, setMics] = useState<Device[]>([]);
+
+  useEffect(() => {
+    api.listMicrophones().then(setMics).catch(() => setMics([]));
+    const started = Date.now() - props.elapsedStart;
+    const t = setInterval(() => setElapsed(Date.now() - started), 500);
+    const un = listen<{ mic: number; system: number }>("recording:levels", (e) => setLevels(e.payload));
+    return () => {
+      clearInterval(t);
+      un.then((f) => f());
+    };
+  }, [props.elapsedStart]);
+
+  async function stop() {
+    // Short recordings are often accidental stops: ask for a second click instead of a dialog.
+    if (elapsed < 5 * 60 * 1000 && !armed) {
+      setArmed(true);
+      setTimeout(() => setArmed(false), 4000);
+      return;
+    }
+    setBusy(true);
+    const id = await api.stopRecording();
+    if (id) props.onStopped(id);
+  }
+
+  return (
+    <div className="flex flex-col gap-2 rounded-xl border bg-background p-2.5 group-data-[collapsible=icon]:hidden">
+      <div className="flex items-center gap-2">
+        <button onClick={props.onOpen} className="flex items-center gap-2 font-mono text-sm font-medium tabular-nums">
+          <span className="relative flex size-2.5">
+            <span className="absolute inline-flex size-full animate-ping rounded-full bg-red-500 opacity-60 motion-reduce:animate-none" />
+            <span className="relative inline-flex size-2.5 rounded-full bg-red-500" />
+          </span>
+          {formatClock(elapsed)}
+        </button>
+        <Button size="sm" variant="destructive" className="ml-auto" disabled={busy} onClick={stop}>
+          <SquareIcon className="fill-current" />
+          {armed ? "Emin misin?" : "Durdur"}
+        </Button>
+      </div>
+      <LevelMeter label="Mikrofon" value={levels.mic} />
+      {isTauri && <LevelMeter label="Bilgisayar" value={levels.system} />}
+      {mics.length > 1 && (
+        <select
+          className="h-7 rounded-md border border-input bg-transparent px-1.5 text-xs text-muted-foreground outline-none"
+          defaultValue=""
+          onChange={(e) => e.target.value && api.switchMicrophone(e.target.value)}
+        >
+          <option value="">Mikrofonu değiştir…</option>
+          {mics.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.name}
+            </option>
+          ))}
+        </select>
+      )}
+    </div>
+  );
+}
+
+export function LevelMeter({ label, value, className }: { label?: string; value: number; className?: string }) {
+  const pct = Math.min(100, Math.sqrt(value) * 140);
+  return (
+    <div className={cn("flex items-center gap-2", className)}>
+      {label && <span className="w-16 text-[11px] text-muted-foreground">{label}</span>}
+      <div className="h-1 flex-1 overflow-hidden rounded-full bg-muted">
+        <motion.div className="h-full rounded-full bg-foreground/70" animate={{ width: `${pct}%` }} transition={{ duration: 0.1, ease: "linear" }} />
+      </div>
+    </div>
+  );
+}
+
+/** Own titlebar buttons: the native frame is off (decorations: false) so the top edge uses app colors. */
+function WindowControls() {
+  const win = getCurrentWindow();
+  const btn = "grid h-8 w-10 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground [&>svg]:size-4";
+  return (
+    <div className="ml-auto flex items-center gap-0.5">
+      <button type="button" aria-label="Küçült" className={btn} onClick={() => win.minimize()}>
+        <MinusIcon />
+      </button>
+      <button type="button" aria-label="Büyüt" className={btn} onClick={() => win.toggleMaximize()}>
+        <SquareIcon className="size-3.5!" />
+      </button>
+      <button type="button" aria-label="Kapat" className={cn(btn, "hover:bg-destructive hover:text-white")} onClick={() => win.close()}>
+        <XIcon />
+      </button>
+    </div>
+  );
+}

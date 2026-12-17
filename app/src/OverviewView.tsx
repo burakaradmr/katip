@@ -1,0 +1,195 @@
+import { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { ArrowRightIcon, CheckIcon, CircleIcon, MicIcon } from "lucide-react";
+import { api, formatClock, formatDate, MeetingRow, SetupStatus, TaskWithMeeting } from "@/api";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Button } from "@/components/ui/button";
+import { EmptyState, FadeIn, PageTitle, SPRING, StatusBadge } from "@/components/app-ui";
+import type { View } from "./App";
+
+const WEEK = 7 * 24 * 3600 * 1000;
+
+function minutes(ms: number) {
+  const m = Math.round(ms / 60000);
+  return m >= 60 ? `${Math.floor(m / 60)} sa ${m % 60} dk` : `${m} dk`;
+}
+
+export function OverviewView(props: {
+  meetings: MeetingRow[];
+  setup: SetupStatus | null;
+  onOpenMeeting: (id: string) => void;
+  onNavigate: (kind: View["kind"]) => void;
+}) {
+  const [tasks, setTasks] = useState<TaskWithMeeting[]>([]);
+  const [vaultSet, setVaultSet] = useState<boolean | null>(null);
+  const loadTasks = () => api.allTasks(false).then(setTasks);
+  useEffect(() => {
+    loadTasks();
+    api.getSettings().then((s) => setVaultSet(!!s.brain_vault));
+  }, [props.meetings]);
+
+  const now = Date.now();
+  const inRange = (m: MeetingRow, from: number, to: number) => m.started_at >= from && m.started_at < to;
+  const thisWeek = props.meetings.filter((m) => inRange(m, now - WEEK, now + 1));
+  const lastWeek = props.meetings.filter((m) => inRange(m, now - 2 * WEEK, now - WEEK));
+  const dur = (list: MeetingRow[]) => list.reduce((s, m) => s + (m.ended_at ? m.ended_at - m.started_at : 0), 0);
+  const pending = props.meetings.filter((m) => m.status !== "ready").length;
+
+  const stats = [
+    { label: "Bu hafta toplantı", value: String(thisWeek.length), foot: `geçen hafta ${lastWeek.length}` },
+    { label: "Bu hafta kayıt", value: minutes(dur(thisWeek)), foot: `geçen hafta ${minutes(dur(lastWeek))}` },
+    { label: "Açık görev", value: String(tasks.length), foot: "tüm toplantılarda" },
+    { label: "İşlenen", value: String(pending), foot: pending ? "sırada veya işleniyor" : "hepsi hazır" },
+  ];
+
+  const setupSteps = [
+    { done: !!props.setup?.deepgram_key, title: "Deepgram anahtarı", hint: "Gerçek yazıya döküm için" },
+    {
+      done: props.setup?.llm_mode === "subscription" || !!props.setup?.anthropic_key,
+      title: "Claude bağlantısı",
+      hint: "Özet, görev ve sohbet için",
+    },
+    { done: !!vaultSet, title: "Obsidian kasası", hint: "Toplantıları beyne eklemek için" },
+  ];
+  const setupDone = setupSteps.every((s) => s.done);
+
+  return (
+    <>
+      <PageTitle title="Genel bakış" description="Toplantıların, görevlerin ve kurulumun tek bakışta." />
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {stats.map((s, i) => (
+          <FadeIn key={s.label} delay={i * 0.04}>
+            <Card className="h-full shadow-none dark:ring-0">
+              <CardHeader>
+                <CardTitle className="text-xs font-normal text-muted-foreground">{s.label}</CardTitle>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-1">
+                <p className="text-2xl font-semibold tabular-nums">{s.value}</p>
+                <span className="text-xs text-muted-foreground">{s.foot}</span>
+              </CardContent>
+            </Card>
+          </FadeIn>
+        ))}
+
+        <FadeIn delay={0.16} className="sm:col-span-2 lg:col-span-3">
+          <Card className="h-full gap-0 shadow-none dark:ring-0">
+            <CardHeader className="border-b">
+              <CardTitle>Son toplantılar</CardTitle>
+              <CardDescription>En yeni {Math.min(6, props.meetings.length)} kayıt</CardDescription>
+            </CardHeader>
+            <CardContent className="p-0">
+              {props.meetings.length === 0 ? (
+                <div className="p-4">
+                  <EmptyState icon={<MicIcon />} title="Henüz toplantı yok">
+                    Soldaki <b>Kaydı başlat</b> ile ilk toplantını kaydet.
+                  </EmptyState>
+                </div>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead className="pl-6">Başlık</TableHead>
+                      <TableHead className="hidden sm:table-cell">Tarih</TableHead>
+                      <TableHead className="text-right">Süre</TableHead>
+                      <TableHead className="pr-6 text-right">Durum</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {props.meetings.slice(0, 6).map((m) => (
+                      <TableRow key={m.id} className="h-12 cursor-pointer" onClick={() => props.onOpenMeeting(m.id)}>
+                        <TableCell className="max-w-[260px] truncate pl-6 font-medium">{m.title}</TableCell>
+                        <TableCell className="hidden text-muted-foreground sm:table-cell">{formatDate(m.started_at)}</TableCell>
+                        <TableCell className="text-right tabular-nums text-muted-foreground">
+                          {m.ended_at ? formatClock(m.ended_at - m.started_at) : "—"}
+                        </TableCell>
+                        <TableCell className="pr-6 text-right">
+                          <StatusBadge status={m.status} />
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+        </FadeIn>
+
+        <FadeIn delay={0.2} className="flex flex-col gap-4">
+          <Card className="shadow-none dark:ring-0">
+            <CardHeader>
+              <CardTitle>Kurulum</CardTitle>
+              <CardDescription>{setupDone ? "Her şey bağlı." : "Eksikler tamamlanana kadar demo modundasın."}</CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-2.5">
+              {setupSteps.map((s) => (
+                <div key={s.title} className="flex items-start gap-2.5 text-sm">
+                  <span
+                    className={
+                      s.done
+                        ? "mt-0.5 grid size-4 place-items-center rounded-full bg-emerald-500 text-white"
+                        : "mt-0.5 grid size-4 place-items-center rounded-full text-muted-foreground"
+                    }
+                  >
+                    {s.done ? <CheckIcon className="size-3" strokeWidth={3} /> : <CircleIcon className="size-4" />}
+                  </span>
+                  <span className="flex flex-col">
+                    <span className={s.done ? "text-muted-foreground line-through" : "font-medium"}>{s.title}</span>
+                    <span className="text-xs text-muted-foreground">{s.hint}</span>
+                  </span>
+                </div>
+              ))}
+              {!setupDone && (
+                <Button variant="outline" size="sm" className="mt-1 w-max" onClick={() => props.onNavigate("settings")}>
+                  Ayarlara git <ArrowRightIcon />
+                </Button>
+              )}
+            </CardContent>
+          </Card>
+        </FadeIn>
+
+        <FadeIn delay={0.24} className="sm:col-span-2 lg:col-span-4">
+          <Card className="gap-0 shadow-none dark:ring-0">
+            <CardHeader className="border-b">
+              <CardTitle>Açık görevler</CardTitle>
+              <CardDescription>Toplantılardan çıkan işler</CardDescription>
+            </CardHeader>
+            <CardContent className="p-2">
+              {tasks.length === 0 ? (
+                <p className="px-4 py-3 text-sm text-muted-foreground">Açık görev yok.</p>
+              ) : (
+                <ul className="flex flex-col">
+                  <AnimatePresence initial={false}>
+                    {tasks.slice(0, 6).map((t) => (
+                      <motion.li
+                        key={t.id}
+                        layout
+                        exit={{ opacity: 0, height: 0 }}
+                        transition={SPRING}
+                        className="flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-muted/50"
+                      >
+                        <input
+                          type="checkbox"
+                          className="size-4 accent-foreground"
+                          onChange={() => api.setTaskDone(t.id, true).then(loadTasks)}
+                          aria-label="Tamamlandı"
+                        />
+                        <span className="flex-1 text-sm">{t.text}</span>
+                        {t.assignee && <span className="text-xs text-muted-foreground">{t.assignee}</span>}
+                        {t.meeting_id && (
+                          <Button variant="link" size="sm" className="h-auto px-0 text-xs text-muted-foreground" onClick={() => props.onOpenMeeting(t.meeting_id!)}>
+                            {t.meeting_title}
+                          </Button>
+                        )}
+                      </motion.li>
+                    ))}
+                  </AnimatePresence>
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        </FadeIn>
+      </div>
+    </>
+  );
+}

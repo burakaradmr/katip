@@ -1,0 +1,175 @@
+//! The desktop app's commands over HTTP: same names, same (camelCase) arguments, same
+//! results, so the UI calls one API whether it runs in Tauri or in a browser.
+
+use crate::{db, llm, wav, ApiError, Server, User};
+use anyhow::{bail, Context, Result};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+fn arg<T: DeserializeOwned>(args: &Value, key: &str) -> Result<T> {
+    serde_json::from_value(args.get(key).cloned().unwrap_or(Value::Null)).with_context(|| format!("geçersiz argüman: {key}"))
+}
+
+fn ok<T: Serialize>(v: T) -> Result<Response, ApiError> {
+    Ok(Json(serde_json::to_value(v).map_err(anyhow::Error::from)?).into_response())
+}
+
+pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Result<Response, ApiError> {
+    // Async commands first: they must not hold the db lock across an await.
+    if cmd == "chat_send" {
+        return ok(chat_send(user, a).await?);
+    }
+    let conn = user.db.lock().unwrap();
+    match cmd {
+        "setup_status" => ok(json!({
+            "deepgram_key": user.key("deepgram").is_some(),
+            "anthropic_key": user.key("anthropic").is_some(),
+            "llm_mode": "api",
+        })),
+        "set_api_key" => {
+            let (provider, key): (String, String) = (arg(a, "provider")?, arg(a, "key")?);
+            if !matches!(provider.as_str(), "deepgram" | "anthropic") {
+                return Err(anyhow::anyhow!("bilinmeyen sağlayıcı").into());
+            }
+            let path = user.dir.join("keys.json");
+            let mut keys: Value = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({}));
+            keys[provider] = json!(key.trim());
+            std::fs::write(&path, keys.to_string()).map_err(anyhow::Error::from)?;
+            ok(())
+        }
+        "get_settings" => ok(user.settings.lock().unwrap().clone()),
+        "save_settings" => {
+            let s: crate::settings::Settings = arg(a, "settings")?;
+            s.save(&user.dir.join("settings.json")).map_err(anyhow::Error::from)?;
+            *user.settings.lock().unwrap() = s;
+            ok(())
+        }
+        "list_meetings" => ok(db::list_meetings(
+            &conn,
+            arg::<Option<String>>(a, "query")?.as_deref(),
+            arg::<Option<String>>(a, "tagId")?.as_deref(),
+            500,
+        )?),
+        "get_meeting" => ok(db::get_meeting(&conn, &arg::<String>(a, "id")?)?),
+        "get_transcript" => ok(db::transcript(&conn, &arg::<String>(a, "id")?)?),
+        "get_speaker_clip" => {
+            let (path, ch, s, e) = db::clip_info(&conn, &arg::<String>(a, "speakerId")?)?;
+            let bytes = wav::extract_clip(path.as_ref(), ch as u16, s as u64, e as u64).map_err(anyhow::Error::from)?;
+            Ok(([("content-type", "application/octet-stream")], bytes).into_response())
+        }
+        "name_speaker" => {
+            let speaker: String = arg(a, "speakerId")?;
+            db::name_speaker(&conn, &speaker, &arg::<String>(a, "name")?)?;
+            // Learn this voice for the next meetings.
+            crate::voice::enroll(&conn, &speaker)?;
+            ok(())
+        }
+        "list_people" => ok(db::people(&conn)?),
+        "update_meeting" => ok(db::update_text_field(&conn, &arg::<String>(a, "id")?, &arg::<String>(a, "field")?, &arg::<String>(a, "value")?)?),
+        "add_task" => ok(db::add_task(&conn, &arg::<String>(a, "meetingId")?, &arg::<String>(a, "text")?)?),
+        "edit_task" => ok(db::edit_task(&conn, &arg::<String>(a, "id")?, &arg::<String>(a, "text")?)?),
+        "set_task_done" => ok(db::set_task_done(&conn, &arg::<String>(a, "id")?, arg(a, "done")?)?),
+        "rerun" => {
+            let id: String = arg(a, "id")?;
+            let from = match arg::<Option<String>>(a, "stage")? {
+                Some(s) => s,
+                None => db::STAGES
+                    .iter()
+                    .find(|s| db::stage_status(&conn, &id, s).map(|v| v != "done").unwrap_or(false))
+                    .unwrap_or(&"summary")
+                    .to_string(),
+            };
+            db::reset_from(&conn, &id, &from)?;
+            drop(conn);
+            srv.enqueue(user, &id);
+            ok(())
+        }
+        "replace_in_meeting" => {
+            let mut conn = conn;
+            let replace: String = arg(a, "replace")?;
+            let n = db::replace_in_meeting(&mut conn, &arg::<String>(a, "id")?, &arg::<String>(a, "find")?, &replace)?;
+            if arg::<Option<bool>>(a, "addToVocabulary")?.unwrap_or(false) && !replace.trim().is_empty() {
+                db::add_vocabulary(&conn, &replace)?;
+            }
+            ok(n)
+        }
+        "all_tasks" => ok(db::all_tasks(&conn, arg::<Option<bool>>(a, "includeDone")?.unwrap_or(false))?),
+        "get_vocabulary" => ok(db::vocabulary(&conn)?),
+        "set_vocabulary" => {
+            let term: String = arg(a, "term")?;
+            if arg(a, "present")? {
+                db::add_vocabulary(&conn, &term)?
+            } else {
+                db::remove_vocabulary(&conn, &term)?
+            }
+            ok(())
+        }
+        "list_templates" => ok(db::templates(&conn)?),
+        "save_template" => ok(db::save_template(&conn, &arg(a, "template")?)?),
+        "delete_template" => ok(db::delete_template(&conn, &arg::<String>(a, "id")?)?),
+        "apply_template" => {
+            let id: String = arg(a, "meetingId")?;
+            db::set_meeting_template(&conn, &id, arg::<Option<String>>(a, "templateId")?.as_deref())?;
+            db::reset_from(&conn, &id, "summary")?;
+            drop(conn);
+            srv.enqueue(user, &id);
+            ok(())
+        }
+        "list_tags" => ok(db::tags(&conn)?),
+        "tag_meeting" => ok(db::tag_meeting(&conn, &arg::<String>(a, "meetingId")?, &arg::<String>(a, "name")?, "teal")?),
+        "untag_meeting" => ok(db::untag_meeting(&conn, &arg::<String>(a, "meetingId")?, &arg::<String>(a, "tagId")?)?),
+        "delete_tag" => ok(db::delete_tag(&conn, &arg::<String>(a, "tagId")?)?),
+        "list_chats" => ok(db::list_chats(&conn, arg::<Option<String>>(a, "meetingId")?.as_deref())?),
+        "get_chat" => ok(db::chat_messages(&conn, &arg::<String>(a, "chatId")?)?),
+        "delete_meeting" => {
+            if let Some(path) = db::delete_meeting(&conn, &arg::<String>(a, "id")?)? {
+                // Only files inside the user's own folder.
+                if std::path::Path::new(&path).starts_with(&user.dir) {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            ok(())
+        }
+        // A browser recording: the meeting exists (for live notes) before its audio is uploaded.
+        "start_recording" => {
+            let source = if arg::<Option<String>>(a, "source")?.as_deref() == Some("online") { "online" } else { "in_person" };
+            let id = db::new_id();
+            db::create_meeting(&conn, &id, source, "")?;
+            ok(id)
+        }
+        // Desktop-only features: empty answers so shared screens still render.
+        "list_microphones" | "list_vaults" => ok(Vec::<Value>::new()),
+        "recording_state" => ok(Value::Null),
+        _ => Err(anyhow::anyhow!("bu komut sunucuda yok: {cmd}").into()),
+    }
+}
+
+async fn chat_send(user: &User, a: &Value) -> Result<String> {
+    let text = arg::<String>(a, "text")?.trim().to_string();
+    if text.is_empty() {
+        bail!("mesaj boş");
+    }
+    let settings = user.settings.lock().unwrap().clone();
+    let (chat_id, system, history) = {
+        let conn = user.db.lock().unwrap();
+        let chat_id = match arg::<Option<String>>(a, "chatId")? {
+            Some(c) => c,
+            None => db::create_chat(&conn, arg::<Option<String>>(a, "meetingId")?.as_deref(), &text)?,
+        };
+        let context = match db::chat_meeting(&conn, &chat_id)? {
+            Some(m) => db::meeting_context(&conn, &m),
+            None => db::library_context(&conn, &text, 50),
+        }?;
+        db::add_chat_message(&conn, &chat_id, "user", &text)?;
+        let history = db::chat_messages(&conn, &chat_id)?.into_iter().map(|m| (m.role, m.text)).collect::<Vec<_>>();
+        (chat_id, llm::chat_system(&context, &settings.summary_language), history)
+    };
+    let effort = arg::<Option<String>>(a, "effort")?.unwrap_or_else(|| "low".into());
+    let answer = llm::chat(&user.llm_mode(), &system, &history, &effort).await.unwrap_or_else(|e| format!("⚠ {e:#}"));
+    db::add_chat_message(&user.db.lock().unwrap(), &chat_id, "assistant", &answer)?;
+    Ok(chat_id)
+}

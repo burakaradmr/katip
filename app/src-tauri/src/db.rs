@@ -1,0 +1,1284 @@
+//! SQLite access. One connection behind a mutex; every function takes `&Connection`.
+
+use anyhow::{Context, Result};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_builtin_templates.sql"),
+    include_str!("../migrations/0003_brain.sql"),
+    include_str!("../migrations/0004_voice.sql"),
+];
+
+pub fn open(path: &Path) -> Result<Connection> {
+    let conn = Connection::open(path).with_context(|| format!("open db {}", path.display()))?;
+    init(&conn)?;
+    Ok(conn)
+}
+
+pub fn init(conn: &Connection) -> Result<()> {
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+        conn.execute_batch(&format!(
+            "BEGIN; {sql}; PRAGMA user_version = {}; COMMIT;",
+            i + 1
+        ))?;
+    }
+    Ok(())
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub fn new_id() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct MeetingRow {
+    pub id: String,
+    pub title: String,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub status: String,
+    pub short_summary: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Speaker {
+    pub id: String,
+    pub channel: i64,
+    pub label: i64,
+    pub name: String,
+    pub named: bool,
+    pub clip_start_ms: Option<i64>,
+    pub clip_end_ms: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Task {
+    pub id: String,
+    pub text: String,
+    pub done: bool,
+    pub assignee: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct MeetingDetail {
+    #[serde(flatten)]
+    pub row: MeetingRow,
+    pub source: String,
+    pub language: Option<String>,
+    pub summary_md: Option<String>,
+    pub scratchpad_md: String,
+    pub transcript_status: String,
+    pub speakers_status: String,
+    pub summary_status: String,
+    pub tasks_status: String,
+    pub error: Option<String>,
+    pub stt_provider: Option<String>,
+    pub template_id: Option<String>,
+    pub brain_source: Option<String>,
+    pub speakers: Vec<Speaker>,
+    pub tasks: Vec<Task>,
+    pub tags: Vec<Tag>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct SegmentRow {
+    pub id: i64,
+    pub speaker_id: Option<String>,
+    pub speaker_name: String,
+    pub channel: Option<i64>,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub text: String,
+}
+
+/// Transcript as produced by a speech-to-text provider, before it is stored.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RawSegment {
+    pub channel: i64,
+    pub speaker: i64,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub text: String,
+}
+
+pub const STAGES: [&str; 4] = ["transcript", "speakers", "summary", "tasks"];
+
+pub fn create_meeting(conn: &Connection, id: &str, source: &str, audio_path: &str) -> Result<()> {
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO meetings (id, title, started_at, source, audio_path, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?3, ?3)",
+        params![id, default_title(now), now, source, audio_path],
+    )?;
+    Ok(())
+}
+
+fn default_title(_now: i64) -> String {
+    "Yeni toplantı".into()
+}
+
+pub fn finish_recording(conn: &Connection, id: &str) -> Result<()> {
+    let now = now_ms();
+    conn.execute(
+        "UPDATE meetings SET ended_at = ?2, status = 'queued', updated_at = ?2
+         WHERE id = ?1 AND status = 'recording'",
+        params![id, now],
+    )?;
+    Ok(())
+}
+
+pub fn set_status(conn: &Connection, id: &str, status: &str, error: Option<&str>) -> Result<()> {
+    conn.execute(
+        "UPDATE meetings SET status = ?2, error = ?3, updated_at = ?4 WHERE id = ?1",
+        params![id, status, error, now_ms()],
+    )?;
+    Ok(())
+}
+
+pub fn set_stage(conn: &Connection, id: &str, stage: &str, status: &str) -> Result<()> {
+    anyhow::ensure!(STAGES.contains(&stage), "unknown stage {stage}");
+    conn.execute(
+        &format!("UPDATE meetings SET {stage}_status = ?2, updated_at = ?3 WHERE id = ?1"),
+        params![id, status, now_ms()],
+    )?;
+    Ok(())
+}
+
+pub fn stage_status(conn: &Connection, id: &str, stage: &str) -> Result<String> {
+    anyhow::ensure!(STAGES.contains(&stage), "unknown stage {stage}");
+    Ok(conn.query_row(
+        &format!("SELECT {stage}_status FROM meetings WHERE id = ?1"),
+        [id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Marks a stage and every later one as pending, so the pipeline reruns from there.
+pub fn reset_from(conn: &Connection, id: &str, stage: &str) -> Result<()> {
+    let from = STAGES
+        .iter()
+        .position(|s| *s == stage)
+        .context("unknown stage")?;
+    for s in &STAGES[from..] {
+        set_stage(conn, id, s, "pending")?;
+    }
+    set_status(conn, id, "queued", None)
+}
+
+pub fn audio_path(conn: &Connection, id: &str) -> Result<Option<String>> {
+    Ok(
+        conn.query_row("SELECT audio_path FROM meetings WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+/// Home list. `query` searches transcripts (FTS), titles and summaries; `tag_id` filters by tag.
+pub fn list_meetings(
+    conn: &Connection,
+    query: Option<&str>,
+    tag_id: Option<&str>,
+    limit: i64,
+) -> Result<Vec<MeetingRow>> {
+    let q = query.map(str::trim).filter(|q| !q.is_empty());
+    let mut sql = String::from(
+        "SELECT m.id, m.title, m.started_at, m.ended_at, m.status, m.short_summary FROM meetings m
+         WHERE (?3 IS NULL OR m.id IN (SELECT meeting_id FROM meeting_tags WHERE tag_id = ?3))",
+    );
+    if q.is_some() {
+        sql.push_str(
+            " AND (m.id IN (SELECT s.meeting_id FROM segments s JOIN segments_fts f ON f.rowid = s.id
+                            WHERE segments_fts MATCH ?1)
+                   OR m.title LIKE ?2 OR m.summary_md LIKE ?2)",
+        );
+    }
+    sql.push_str(" ORDER BY m.started_at DESC LIMIT ?4");
+    let mut st = conn.prepare(&sql)?;
+    let fts = q.map(fts_query).unwrap_or_default();
+    let like = q.map(|q| format!("%{q}%")).unwrap_or_default();
+    let rows = st.query_map(params![fts, like, tag_id, limit], |r| {
+        Ok(MeetingRow {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            started_at: r.get(2)?,
+            ended_at: r.get(3)?,
+            status: r.get(4)?,
+            short_summary: r.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// User text -> safe FTS5 query: every word quoted, prefix match, all words required.
+pub fn fts_query(q: &str) -> String {
+    q.split_whitespace()
+        .map(|w| format!("\"{}\"*", w.replace('"', "")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn get_meeting(conn: &Connection, id: &str) -> Result<Option<MeetingDetail>> {
+    let detail = conn
+        .query_row(
+            "SELECT id, title, started_at, ended_at, status, short_summary, source, language,
+                    summary_md, scratchpad_md, transcript_status, speakers_status, summary_status,
+                    tasks_status, error, stt_provider, template_id, brain_source
+             FROM meetings WHERE id = ?1",
+            [id],
+            |r| {
+                Ok(MeetingDetail {
+                    row: MeetingRow {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        started_at: r.get(2)?,
+                        ended_at: r.get(3)?,
+                        status: r.get(4)?,
+                        short_summary: r.get(5)?,
+                    },
+                    source: r.get(6)?,
+                    language: r.get(7)?,
+                    summary_md: r.get(8)?,
+                    scratchpad_md: r.get(9)?,
+                    transcript_status: r.get(10)?,
+                    speakers_status: r.get(11)?,
+                    summary_status: r.get(12)?,
+                    tasks_status: r.get(13)?,
+                    error: r.get(14)?,
+                    stt_provider: r.get(15)?,
+                    template_id: r.get(16)?,
+                    brain_source: r.get(17)?,
+                    speakers: vec![],
+                    tasks: vec![],
+                    tags: vec![],
+                })
+            },
+        )
+        .optional()?;
+    let Some(mut d) = detail else { return Ok(None) };
+    d.speakers = speakers(conn, id)?;
+    d.tasks = tasks(conn, id)?;
+    d.tags = meeting_tags(conn, id)?;
+    Ok(Some(d))
+}
+
+fn speaker_name(person: Option<String>, channel: i64, label: i64) -> (String, bool) {
+    match person {
+        Some(n) => (n, true),
+        None if channel == 0 => ("Sen".into(), false),
+        None => (format!("Konuşmacı {}", label + 1), false),
+    }
+}
+
+pub fn speakers(conn: &Connection, meeting_id: &str) -> Result<Vec<Speaker>> {
+    let mut st = conn.prepare(
+        "SELECT s.id, s.channel, s.label, p.name, s.clip_start_ms, s.clip_end_ms
+         FROM speakers s LEFT JOIN people p ON p.id = s.person_id
+         WHERE s.meeting_id = ?1 ORDER BY s.channel, s.label",
+    )?;
+    let rows = st.query_map([meeting_id], |r| {
+        let (channel, label): (i64, i64) = (r.get(1)?, r.get(2)?);
+        let (name, named) = speaker_name(r.get(3)?, channel, label);
+        Ok(Speaker {
+            id: r.get(0)?,
+            channel,
+            label,
+            name,
+            named,
+            clip_start_ms: r.get(4)?,
+            clip_end_ms: r.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub fn tasks(conn: &Connection, meeting_id: &str) -> Result<Vec<Task>> {
+    let mut st = conn.prepare(
+        "SELECT t.id, t.text, t.done, p.name FROM tasks t LEFT JOIN people p ON p.id = t.assignee_id
+         WHERE t.meeting_id = ?1 ORDER BY t.position, t.created_at",
+    )?;
+    let rows = st.query_map([meeting_id], |r| {
+        Ok(Task {
+            id: r.get(0)?,
+            text: r.get(1)?,
+            done: r.get(2)?,
+            assignee: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub fn transcript(conn: &Connection, meeting_id: &str) -> Result<Vec<SegmentRow>> {
+    let mut st = conn.prepare(
+        "SELECT g.id, g.speaker_id, s.channel, s.label, p.name, g.start_ms, g.end_ms, g.text
+         FROM segments g
+         LEFT JOIN speakers s ON s.id = g.speaker_id
+         LEFT JOIN people p ON p.id = s.person_id
+         WHERE g.meeting_id = ?1 ORDER BY g.start_ms, g.id",
+    )?;
+    let rows = st.query_map([meeting_id], |r| {
+        let channel: Option<i64> = r.get(2)?;
+        let label: Option<i64> = r.get(3)?;
+        let (speaker_name, _) = speaker_name(r.get(4)?, channel.unwrap_or(1), label.unwrap_or(0));
+        Ok(SegmentRow {
+            id: r.get(0)?,
+            speaker_id: r.get(1)?,
+            speaker_name,
+            channel,
+            start_ms: r.get(5)?,
+            end_ms: r.get(6)?,
+            text: r.get(7)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Replaces the transcript and speakers of a meeting in one transaction (safe to retry).
+/// Each speaker's clip is its longest segment, capped at 10 s.
+pub fn replace_transcript(
+    conn: &mut Connection,
+    meeting_id: &str,
+    provider: &str,
+    language: Option<&str>,
+    segs: &[RawSegment],
+) -> Result<()> {
+    let tx = conn.transaction()?;
+    let now = now_ms();
+    tx.execute("DELETE FROM segments WHERE meeting_id = ?1", [meeting_id])?;
+    tx.execute("DELETE FROM speakers WHERE meeting_id = ?1", [meeting_id])?;
+    let mut ids: std::collections::HashMap<(i64, i64), (String, i64, i64)> = Default::default();
+    for s in segs {
+        let e = ids
+            .entry((s.channel, s.speaker))
+            .or_insert_with(|| (new_id(), 0, 0));
+        if s.end_ms - s.start_ms > e.2 - e.1 {
+            e.1 = s.start_ms;
+            e.2 = s.end_ms.min(s.start_ms + 10_000);
+        }
+    }
+    for ((channel, label), (id, a, b)) in &ids {
+        tx.execute(
+            "INSERT INTO speakers (id, meeting_id, channel, label, clip_start_ms, clip_end_ms, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![id, meeting_id, channel, label, a, b, now],
+        )?;
+    }
+    {
+        let mut ins = tx.prepare(
+            "INSERT INTO segments (meeting_id, speaker_id, start_ms, end_ms, text) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for s in segs {
+            ins.execute(params![
+                meeting_id,
+                ids[&(s.channel, s.speaker)].0,
+                s.start_ms,
+                s.end_ms,
+                s.text
+            ])?;
+        }
+    }
+    tx.execute(
+        "UPDATE meetings SET stt_provider = ?2, language = COALESCE(?3, language), updated_at = ?4 WHERE id = ?1",
+        params![meeting_id, provider, language, now],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Speaker Memory, simple form: a speaker on your own mic channel is you, if you have named yourself before.
+/// Online meetings only: in a room (or on a phone) everyone talks into the one mic.
+pub fn auto_match_speakers(conn: &Connection, meeting_id: &str) -> Result<()> {
+    let source: String = conn.query_row("SELECT source FROM meetings WHERE id = ?1", [meeting_id], |r| r.get(0))?;
+    if source != "online" {
+        return Ok(());
+    }
+    let me: Option<String> = conn
+        .query_row(
+            "SELECT s.person_id FROM speakers s WHERE s.channel = 0 AND s.person_id IS NOT NULL
+             ORDER BY s.updated_at DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(me) = me {
+        conn.execute(
+            "UPDATE speakers SET person_id = ?2, match = 'auto', updated_at = ?3
+             WHERE meeting_id = ?1 AND channel = 0 AND person_id IS NULL",
+            params![meeting_id, me, now_ms()],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn name_speaker(conn: &Connection, speaker_id: &str, name: &str) -> Result<()> {
+    let name = name.trim();
+    anyhow::ensure!(!name.is_empty(), "isim boş olamaz");
+    let person = person_id(conn, name)?;
+    conn.execute(
+        "UPDATE speakers SET person_id = ?2, match = 'manual', updated_at = ?3 WHERE id = ?1",
+        params![speaker_id, person, now_ms()],
+    )?;
+    Ok(())
+}
+
+fn person_id(conn: &Connection, name: &str) -> Result<String> {
+    if let Some(id) = conn
+        .query_row(
+            "SELECT id FROM people WHERE name = ?1 COLLATE NOCASE",
+            [name],
+            |r| r.get(0),
+        )
+        .optional()?
+    {
+        return Ok(id);
+    }
+    let id = new_id();
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO people (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
+        params![id, name, now],
+    )?;
+    Ok(id)
+}
+
+/// (audio path, channel, clip start, clip end) for playing one speaker's sample.
+pub fn clip_info(conn: &Connection, speaker_id: &str) -> Result<(String, i64, i64, i64)> {
+    Ok(conn.query_row(
+        "SELECT m.audio_path, s.channel, COALESCE(s.clip_start_ms, 0), COALESCE(s.clip_end_ms, 0)
+         FROM speakers s JOIN meetings m ON m.id = s.meeting_id WHERE s.id = ?1",
+        [speaker_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?)
+}
+
+pub fn people(conn: &Connection) -> Result<Vec<String>> {
+    let mut st = conn.prepare("SELECT name FROM people ORDER BY updated_at DESC")?;
+    let rows = st.query_map([], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct NewTask {
+    pub text: String,
+    pub assignee: Option<String>,
+}
+
+pub fn save_notes(
+    conn: &mut Connection,
+    meeting_id: &str,
+    title: &str,
+    short_summary: &str,
+    summary_md: &str,
+    new_tasks: &[NewTask],
+) -> Result<()> {
+    let tx = conn.transaction()?;
+    let now = now_ms();
+    tx.execute(
+        "UPDATE meetings SET title = ?2, short_summary = ?3, summary_md = ?4, updated_at = ?5 WHERE id = ?1",
+        params![meeting_id, title, short_summary, summary_md, now],
+    )?;
+    tx.execute("DELETE FROM tasks WHERE meeting_id = ?1", [meeting_id])?;
+    for (i, t) in new_tasks.iter().enumerate() {
+        let assignee = match t
+            .assignee
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+        {
+            Some(a) => tx
+                .query_row(
+                    "SELECT id FROM people WHERE name = ?1 COLLATE NOCASE",
+                    [a],
+                    |r| r.get(0),
+                )
+                .optional()?,
+            None => None::<String>,
+        };
+        tx.execute(
+            "INSERT INTO tasks (id, meeting_id, text, assignee_id, position, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![new_id(), meeting_id, t.text, assignee, i as i64, now],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn set_task_done(conn: &Connection, id: &str, done: bool) -> Result<()> {
+    conn.execute(
+        "UPDATE tasks SET done = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, done, now_ms()],
+    )?;
+    Ok(())
+}
+
+pub fn add_task(conn: &Connection, meeting_id: &str, text: &str) -> Result<String> {
+    let text = text.trim();
+    anyhow::ensure!(!text.is_empty(), "görev boş");
+    let id = new_id();
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO tasks (id, meeting_id, text, position, created_at, updated_at)
+         VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(position), -1) + 1 FROM tasks WHERE meeting_id = ?2), ?4, ?4)",
+        params![id, meeting_id, text, now],
+    )?;
+    Ok(id)
+}
+
+/// Empty text deletes the task.
+pub fn edit_task(conn: &Connection, id: &str, text: &str) -> Result<()> {
+    if text.trim().is_empty() {
+        conn.execute("DELETE FROM tasks WHERE id = ?1", [id])?;
+    } else {
+        conn.execute(
+            "UPDATE tasks SET text = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, text.trim(), now_ms()],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn update_text_field(conn: &Connection, id: &str, field: &str, value: &str) -> Result<()> {
+    let col = match field {
+        "title" => "title",
+        "summary_md" => "summary_md",
+        "scratchpad_md" => "scratchpad_md",
+        _ => anyhow::bail!("field not editable: {field}"),
+    };
+    conn.execute(
+        &format!("UPDATE meetings SET {col} = ?2, updated_at = ?3 WHERE id = ?1"),
+        params![id, value, now_ms()],
+    )?;
+    Ok(())
+}
+
+pub fn delete_meeting(conn: &Connection, id: &str) -> Result<Option<String>> {
+    let path = audio_path(conn, id).ok().flatten();
+    conn.execute("DELETE FROM meetings WHERE id = ?1", [id])?;
+    Ok(path)
+}
+
+/// Meetings the app must pick up after a restart: still "recording" (crashed) or waiting/processing.
+pub fn unfinished(conn: &Connection) -> Result<Vec<(String, String)>> {
+    let mut st = conn.prepare(
+        "SELECT id, status FROM meetings WHERE status IN ('recording','queued','processing') ORDER BY started_at",
+    )?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub fn vocabulary(conn: &Connection) -> Result<Vec<String>> {
+    let mut st = conn.prepare("SELECT term FROM vocabulary ORDER BY term")?;
+    let rows = st.query_map([], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub fn meeting_for_prompt(conn: &Connection, id: &str) -> Result<(String, String, i64)> {
+    Ok(conn.query_row(
+        "SELECT title, scratchpad_md, started_at FROM meetings WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?)
+}
+
+/// Replaces text everywhere in one meeting (title, summary, transcript, tasks).
+/// Typical use: fix a name the transcription misheard. Case-sensitive. Returns changed rows.
+pub fn replace_in_meeting(
+    conn: &mut Connection,
+    id: &str,
+    find: &str,
+    replace: &str,
+) -> Result<usize> {
+    anyhow::ensure!(!find.is_empty(), "aranan metin boş");
+    let tx = conn.transaction()?;
+    let now = now_ms();
+    let mut n = tx.execute(
+        "UPDATE meetings SET title = replace(title, ?2, ?3), summary_md = replace(summary_md, ?2, ?3),
+           short_summary = replace(short_summary, ?2, ?3), updated_at = ?4
+         WHERE id = ?1 AND (instr(title, ?2) OR instr(COALESCE(summary_md, ''), ?2) OR instr(COALESCE(short_summary, ''), ?2))",
+        params![id, find, replace, now],
+    )?;
+    n += tx.execute(
+        "UPDATE segments SET text = replace(text, ?2, ?3) WHERE meeting_id = ?1 AND instr(text, ?2)",
+        params![id, find, replace],
+    )?;
+    n += tx.execute(
+        "UPDATE tasks SET text = replace(text, ?2, ?3), updated_at = ?4 WHERE meeting_id = ?1 AND instr(text, ?2)",
+        params![id, find, replace, now],
+    )?;
+    tx.commit()?;
+    Ok(n)
+}
+
+#[derive(Serialize, Debug)]
+pub struct TaskWithMeeting {
+    #[serde(flatten)]
+    pub task: Task,
+    pub meeting_id: Option<String>,
+    pub meeting_title: Option<String>,
+    pub meeting_started_at: Option<i64>,
+}
+
+pub fn all_tasks(conn: &Connection, include_done: bool) -> Result<Vec<TaskWithMeeting>> {
+    let mut st = conn.prepare(
+        "SELECT t.id, t.text, t.done, p.name, m.id, m.title, m.started_at
+         FROM tasks t LEFT JOIN people p ON p.id = t.assignee_id LEFT JOIN meetings m ON m.id = t.meeting_id
+         WHERE ?1 OR t.done = 0
+         ORDER BY t.done, m.started_at DESC, t.position LIMIT 1000",
+    )?;
+    let rows = st.query_map([include_done], |r| {
+        Ok(TaskWithMeeting {
+            task: Task {
+                id: r.get(0)?,
+                text: r.get(1)?,
+                done: r.get(2)?,
+                assignee: r.get(3)?,
+            },
+            meeting_id: r.get(4)?,
+            meeting_title: r.get(5)?,
+            meeting_started_at: r.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub fn add_vocabulary(conn: &Connection, term: &str) -> Result<()> {
+    let term = term.trim();
+    anyhow::ensure!(
+        (1..=100).contains(&term.chars().count()),
+        "kelime 1-100 karakter olmalı"
+    );
+    conn.execute(
+        "INSERT OR IGNORE INTO vocabulary (id, term, created_at) VALUES (?1, ?2, ?3)",
+        params![new_id(), term, now_ms()],
+    )?;
+    Ok(())
+}
+
+pub fn remove_vocabulary(conn: &Connection, term: &str) -> Result<()> {
+    conn.execute("DELETE FROM vocabulary WHERE term = ?1", [term])?;
+    Ok(())
+}
+
+// ---------- Templates ----------
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Section {
+    pub title: String,
+    pub instructions: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct TemplateRow {
+    pub id: String,
+    pub title: String,
+    pub context: String,
+    pub sections: Vec<Section>,
+    pub built_in: bool,
+}
+
+pub fn templates(conn: &Connection) -> Result<Vec<TemplateRow>> {
+    let mut st = conn.prepare(
+        "SELECT id, title, context, sections, built_in FROM templates ORDER BY built_in DESC, title",
+    )?;
+    let rows = st.query_map([], |r| {
+        let sections: String = r.get(3)?;
+        Ok(TemplateRow {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            context: r.get(2)?,
+            sections: serde_json::from_str(&sections).unwrap_or_default(),
+            built_in: r.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub fn template(conn: &Connection, id: &str) -> Result<Option<TemplateRow>> {
+    Ok(templates(conn)?.into_iter().find(|t| t.id == id))
+}
+
+/// Creates (empty id) or updates a user template. Built-ins are read-only: duplicate them instead.
+/// Sections missing a title or instructions are dropped; at least one must remain.
+pub fn save_template(conn: &Connection, t: &TemplateRow) -> Result<String> {
+    let sections: Vec<&Section> = t
+        .sections
+        .iter()
+        .filter(|s| !s.title.trim().is_empty() && !s.instructions.trim().is_empty())
+        .collect();
+    anyhow::ensure!(!t.title.trim().is_empty(), "şablon adı boş");
+    anyhow::ensure!(!sections.is_empty(), "en az bir bölüm (başlık + talimat) gerekli");
+    let json = serde_json::to_string(&sections)?;
+    let now = now_ms();
+    if t.id.is_empty() {
+        let id = new_id();
+        conn.execute(
+            "INSERT INTO templates (id, title, context, sections, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![id, t.title.trim(), t.context.trim(), json, now],
+        )?;
+        Ok(id)
+    } else {
+        let n = conn.execute(
+            "UPDATE templates SET title = ?2, context = ?3, sections = ?4, updated_at = ?5 WHERE id = ?1 AND built_in = 0",
+            params![t.id, t.title.trim(), t.context.trim(), json, now],
+        )?;
+        anyhow::ensure!(n == 1, "hazır şablonlar düzenlenemez, kopyasını oluştur");
+        Ok(t.id.clone())
+    }
+}
+
+pub fn delete_template(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM templates WHERE id = ?1 AND built_in = 0", [id])?;
+    Ok(())
+}
+
+pub fn set_meeting_template(conn: &Connection, meeting_id: &str, template_id: Option<&str>) -> Result<()> {
+    conn.execute(
+        "UPDATE meetings SET template_id = ?2, updated_at = ?3 WHERE id = ?1",
+        params![meeting_id, template_id, now_ms()],
+    )?;
+    Ok(())
+}
+
+pub fn meeting_template(conn: &Connection, meeting_id: &str) -> Result<Option<TemplateRow>> {
+    let id: Option<String> =
+        conn.query_row("SELECT template_id FROM meetings WHERE id = ?1", [meeting_id], |r| r.get(0))?;
+    match id {
+        Some(id) => template(conn, &id),
+        None => Ok(None),
+    }
+}
+
+// ---------- Tags ----------
+
+#[derive(Serialize, Debug, Clone)]
+pub struct Tag {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub count: i64,
+}
+
+pub fn tags(conn: &Connection) -> Result<Vec<Tag>> {
+    let mut st = conn.prepare(
+        "SELECT t.id, t.name, t.color, count(mt.meeting_id) FROM tags t
+         LEFT JOIN meeting_tags mt ON mt.tag_id = t.id GROUP BY t.id ORDER BY t.name COLLATE NOCASE",
+    )?;
+    let rows = st.query_map([], |r| Ok(Tag { id: r.get(0)?, name: r.get(1)?, color: r.get(2)?, count: r.get(3)? }))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub fn meeting_tags(conn: &Connection, meeting_id: &str) -> Result<Vec<Tag>> {
+    let mut st = conn.prepare(
+        "SELECT t.id, t.name, t.color FROM tags t JOIN meeting_tags mt ON mt.tag_id = t.id
+         WHERE mt.meeting_id = ?1 ORDER BY t.name COLLATE NOCASE",
+    )?;
+    let rows = st.query_map([meeting_id], |r| Ok(Tag { id: r.get(0)?, name: r.get(1)?, color: r.get(2)?, count: 0 }))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Adds a tag to a meeting by name, creating the tag if it does not exist.
+pub fn tag_meeting(conn: &Connection, meeting_id: &str, name: &str, color: &str) -> Result<()> {
+    let name = name.trim();
+    anyhow::ensure!(!name.is_empty(), "etiket adı boş");
+    let now = now_ms();
+    conn.execute(
+        "INSERT OR IGNORE INTO tags (id, name, color, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+        params![new_id(), name, color, now],
+    )?;
+    let tag_id: String = conn.query_row("SELECT id FROM tags WHERE name = ?1 COLLATE NOCASE", [name], |r| r.get(0))?;
+    conn.execute(
+        "INSERT OR IGNORE INTO meeting_tags (meeting_id, tag_id) VALUES (?1, ?2)",
+        params![meeting_id, tag_id],
+    )?;
+    Ok(())
+}
+
+pub fn untag_meeting(conn: &Connection, meeting_id: &str, tag_id: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM meeting_tags WHERE meeting_id = ?1 AND tag_id = ?2",
+        params![meeting_id, tag_id],
+    )?;
+    Ok(())
+}
+
+pub fn delete_tag(conn: &Connection, tag_id: &str) -> Result<()> {
+    conn.execute("DELETE FROM tags WHERE id = ?1", [tag_id])?;
+    Ok(())
+}
+
+// ---------- Obsidian / Beyin ----------
+
+pub fn set_brain_source(conn: &Connection, id: &str, source: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE meetings SET brain_source = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, source, now_ms()],
+    )?;
+    Ok(())
+}
+
+/// Everything the vault note needs, gathered from one meeting.
+pub fn brain_note(conn: &Connection, id: &str) -> Result<crate::brain::MeetingNote> {
+    let d = get_meeting(conn, id)?.context("toplantı yok")?;
+    let segs = transcript(conn, id)?;
+    let mut participants: Vec<String> = d.speakers.iter().map(|s| s.name.clone()).collect();
+    participants.dedup();
+    Ok(crate::brain::MeetingNote {
+        id: d.row.id.clone(),
+        title: d.row.title.clone(),
+        // shortcut: UTC date; a meeting after 21:00 in Turkey gets the next day's date
+        date: fmt_date(d.row.started_at),
+        duration_min: d.row.ended_at.map(|e| ((e - d.row.started_at) as f64 / 60_000.0).round() as i64).unwrap_or(0),
+        participants,
+        tags: d.tags.iter().map(|t| t.name.clone()).collect(),
+        summary_md: d.summary_md.unwrap_or_default(),
+        tasks: d.tasks.iter().map(|t| (t.text.clone(), t.assignee.clone(), t.done)).collect(),
+        scratchpad: d.scratchpad_md,
+        transcript: segs.into_iter().map(|s| (s.speaker_name, s.start_ms, s.text)).collect(),
+    })
+}
+
+// ---------- Ask AI ----------
+
+#[derive(Serialize, Debug, Clone)]
+pub struct ChatMessage {
+    pub role: String,
+    pub text: String,
+    pub created_at: i64,
+}
+
+pub fn create_chat(conn: &Connection, meeting_id: Option<&str>, title: &str) -> Result<String> {
+    let id = new_id();
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO chats (id, meeting_id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+        params![id, meeting_id, title.chars().take(80).collect::<String>(), now],
+    )?;
+    Ok(id)
+}
+
+pub fn add_chat_message(conn: &Connection, chat_id: &str, role: &str, text: &str) -> Result<()> {
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO chat_messages (id, chat_id, role, content, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![new_id(), chat_id, role, serde_json::to_string(text)?, now],
+    )?;
+    conn.execute(
+        "UPDATE chats SET updated_at = ?2 WHERE id = ?1",
+        params![chat_id, now],
+    )?;
+    Ok(())
+}
+
+pub fn chat_messages(conn: &Connection, chat_id: &str) -> Result<Vec<ChatMessage>> {
+    let mut st = conn.prepare(
+        "SELECT role, content, created_at FROM chat_messages WHERE chat_id = ?1 ORDER BY created_at, rowid",
+    )?;
+    let rows = st.query_map([chat_id], |r| {
+        let raw: String = r.get(1)?;
+        Ok(ChatMessage {
+            role: r.get(0)?,
+            text: serde_json::from_str(&raw).unwrap_or(raw),
+            created_at: r.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+#[derive(Serialize, Debug)]
+pub struct ChatRow {
+    pub id: String,
+    pub meeting_id: Option<String>,
+    pub title: String,
+    pub updated_at: i64,
+}
+
+pub fn list_chats(conn: &Connection, meeting_id: Option<&str>) -> Result<Vec<ChatRow>> {
+    let mut st = conn.prepare(
+        "SELECT id, meeting_id, title, updated_at FROM chats
+         WHERE (?1 IS NULL AND meeting_id IS NULL) OR meeting_id = ?1
+         ORDER BY updated_at DESC LIMIT 100",
+    )?;
+    let rows = st.query_map([meeting_id], |r| {
+        Ok(ChatRow {
+            id: r.get(0)?,
+            meeting_id: r.get(1)?,
+            title: r.get(2)?,
+            updated_at: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub fn chat_meeting(conn: &Connection, chat_id: &str) -> Result<Option<String>> {
+    Ok(conn.query_row(
+        "SELECT meeting_id FROM chats WHERE id = ?1",
+        [chat_id],
+        |r| r.get(0),
+    )?)
+}
+
+pub fn fmt_date(ms: i64) -> String {
+    // Days since epoch -> civil date (UTC), enough for the model to tell meetings apart.
+    let days = ms.div_euclid(86_400_000);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Everything about one meeting the model needs to answer questions about it.
+pub fn meeting_context(conn: &Connection, id: &str) -> Result<String> {
+    let (title, started, summary): (String, i64, Option<String>) = conn.query_row(
+        "SELECT title, started_at, summary_md FROM meetings WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let mut out = format!(
+        "<meeting title=\"{title}\" date=\"{}\">\n",
+        fmt_date(started)
+    );
+    if let Some(s) = summary {
+        out.push_str(&format!("<summary>\n{s}\n</summary>\n"));
+    }
+    out.push_str("<transcript>\n");
+    for s in transcript(conn, id)? {
+        let t = s.start_ms / 1000;
+        out.push_str(&format!(
+            "[{:02}:{:02}] {}: {}\n",
+            t / 60,
+            t % 60,
+            s.speaker_name,
+            s.text
+        ));
+    }
+    out.push_str("</transcript>\n</meeting>\n");
+    Ok(out)
+}
+
+/// Context for questions across meetings: summaries of recent meetings plus transcript
+/// lines matching any word of the question.
+/// shortcut: keyword retrieval only; add embeddings if answers miss paraphrased content.
+pub fn library_context(conn: &Connection, question: &str, max_meetings: i64) -> Result<String> {
+    let mut out = String::from("<meetings>\n");
+    let mut st = conn.prepare(
+        "SELECT id, title, started_at, COALESCE(summary_md, short_summary, '') FROM meetings
+         WHERE status = 'ready' ORDER BY started_at DESC LIMIT ?1",
+    )?;
+    let rows = st.query_map([max_meetings], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, title, started, summary) = row?;
+        out.push_str(&format!(
+            "<meeting id=\"{id}\" title=\"{title}\" date=\"{}\">\n{summary}\n</meeting>\n",
+            fmt_date(started)
+        ));
+    }
+    out.push_str("</meetings>\n");
+    let words: Vec<String> = question
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 4)
+        .map(|w| format!("\"{w}\"*"))
+        .collect();
+    if !words.is_empty() {
+        let mut st = conn.prepare(
+            "SELECT m.title, m.started_at, s.start_ms, s.text FROM segments_fts f
+             JOIN segments s ON s.id = f.rowid JOIN meetings m ON m.id = s.meeting_id
+             WHERE segments_fts MATCH ?1 ORDER BY rank LIMIT 60",
+        )?;
+        let hits = st.query_map([words.join(" OR ")], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        out.push_str("<transcript_matches>\n");
+        for h in hits {
+            let (title, started, at, text) = h?;
+            let t = at / 1000;
+            out.push_str(&format!(
+                "{} \"{}\" [{:02}:{:02}] {}\n",
+                fmt_date(started),
+                title,
+                t / 60,
+                t % 60,
+                text
+            ));
+        }
+        out.push_str("</transcript_matches>\n");
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+pub fn memory() -> Connection {
+    let c = Connection::open_in_memory().unwrap();
+    init(&c).unwrap();
+    c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(channel: i64, speaker: i64, start: i64, end: i64, text: &str) -> RawSegment {
+        RawSegment {
+            channel,
+            speaker,
+            start_ms: start,
+            end_ms: end,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn full_meeting_flow() {
+        let mut c = memory();
+        create_meeting(&c, "m1", "online", "x.wav").unwrap();
+        assert_eq!(
+            unfinished(&c).unwrap(),
+            vec![("m1".to_string(), "recording".to_string())]
+        );
+        finish_recording(&c, "m1").unwrap();
+        let segs = vec![
+            seg(0, 0, 0, 3000, "Merhaba, bütçeyi konuşalım."),
+            seg(1, 0, 3000, 9000, "Tamam, rakamları cuma gönderirim."),
+            seg(1, 1, 9000, 10000, "Ben de varım."),
+        ];
+        replace_transcript(&mut c, "m1", "mock", Some("tr"), &segs).unwrap();
+        replace_transcript(&mut c, "m1", "mock", Some("tr"), &segs).unwrap(); // retry is idempotent
+        let t = transcript(&c, "m1").unwrap();
+        assert_eq!(t.len(), 3);
+        assert_eq!(t[0].speaker_name, "Sen");
+        assert_eq!(t[1].speaker_name, "Konuşmacı 1");
+
+        // search without diacritics, prefix
+        let found = list_meetings(&c, Some("butce"), None, 10).unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(
+            list_meetings(&c, Some("yokboylebirkelime"), None, 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        // naming flows through to transcript and to future meetings
+        let sp = speakers(&c, "m1").unwrap();
+        name_speaker(&c, &sp[0].id, "Numan").unwrap();
+        name_speaker(&c, &sp[1].id, "Ayşe").unwrap();
+        assert_eq!(transcript(&c, "m1").unwrap()[0].speaker_name, "Numan");
+        assert_eq!(sp[1].clip_start_ms, Some(3000));
+        assert_eq!(sp[1].clip_end_ms, Some(9000));
+
+        save_notes(
+            &mut c,
+            "m1",
+            "Bütçe toplantısı",
+            "Rakamlar cuma.",
+            "## Özet",
+            &[NewTask {
+                text: "Rakamları gönder".into(),
+                assignee: Some("ayşe".into()),
+            }],
+        )
+        .unwrap();
+        let d = get_meeting(&c, "m1").unwrap().unwrap();
+        assert_eq!(d.row.title, "Bütçe toplantısı");
+        assert_eq!(d.tasks[0].assignee.as_deref(), Some("Ayşe"));
+
+        create_meeting(&c, "m2", "online", "y.wav").unwrap();
+        replace_transcript(&mut c, "m2", "mock", None, &[seg(0, 0, 0, 1000, "selam")]).unwrap();
+        auto_match_speakers(&c, "m2").unwrap();
+        assert_eq!(transcript(&c, "m2").unwrap()[0].speaker_name, "Numan");
+
+        reset_from(&c, "m1", "summary").unwrap();
+        assert_eq!(stage_status(&c, "m1", "summary").unwrap(), "pending");
+        assert_eq!(delete_meeting(&c, "m1").unwrap().as_deref(), Some("x.wav"));
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM segments_fts", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn chat_and_context() {
+        let mut c = memory();
+        create_meeting(&c, "m1", "online", "x.wav").unwrap();
+        replace_transcript(
+            &mut c,
+            "m1",
+            "mock",
+            None,
+            &[seg(
+                1,
+                0,
+                61_000,
+                62_000,
+                "Fiyat teklifini perşembe gönderiyoruz",
+            )],
+        )
+        .unwrap();
+        save_notes(&mut c, "m1", "Teklif", "k", "## Özet\nTeklif", &[]).unwrap();
+        set_status(&c, "m1", "ready", None).unwrap();
+        let ctx = library_context(&c, "Teklif ne zaman gidiyor?", 10).unwrap();
+        assert!(ctx.contains("title=\"Teklif\""));
+        assert!(ctx.contains("[01:01] Fiyat teklifini"));
+        assert!(
+            meeting_context(&c, "m1")
+                .unwrap()
+                .contains("Konuşmacı 1: Fiyat")
+        );
+
+        let chat = create_chat(&c, Some("m1"), "Soru").unwrap();
+        add_chat_message(&c, &chat, "user", "merhaba \"dünya\"").unwrap();
+        add_chat_message(&c, &chat, "assistant", "selam").unwrap();
+        let msgs = chat_messages(&c, &chat).unwrap();
+        assert_eq!(msgs[0].text, "merhaba \"dünya\"");
+        assert_eq!(list_chats(&c, Some("m1")).unwrap().len(), 1);
+        assert_eq!(list_chats(&c, None).unwrap().len(), 0);
+        assert_eq!(fmt_date(0), "1970-01-01");
+        assert_eq!(fmt_date(1_797_500_000_000), "2026-12-17");
+    }
+
+    #[test]
+    fn replace_tasks_vocabulary() {
+        let mut c = memory();
+        create_meeting(&c, "m1", "online", "x.wav").unwrap();
+        replace_transcript(
+            &mut c,
+            "m1",
+            "mock",
+            None,
+            &[seg(1, 0, 0, 1, "Numun teklifi gönderdi")],
+        )
+        .unwrap();
+        save_notes(
+            &mut c,
+            "m1",
+            "Numun ile görüşme",
+            "k",
+            "Numun dedi ki",
+            &[NewTask {
+                text: "Numun'a yaz".into(),
+                assignee: None,
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            replace_in_meeting(&mut c, "m1", "Numun", "Numan").unwrap(),
+            3
+        );
+        assert_eq!(
+            get_meeting(&c, "m1").unwrap().unwrap().row.title,
+            "Numan ile görüşme"
+        );
+        assert_eq!(
+            transcript(&c, "m1").unwrap()[0].text,
+            "Numan teklifi gönderdi"
+        );
+        assert_eq!(list_meetings(&c, Some("numan"), None, 5).unwrap().len(), 1); // FTS follows the update
+        let open = all_tasks(&c, false).unwrap();
+        assert_eq!(open[0].task.text, "Numan'a yaz");
+        set_task_done(&c, &open[0].task.id, true).unwrap();
+        assert!(all_tasks(&c, false).unwrap().is_empty());
+        assert_eq!(all_tasks(&c, true).unwrap().len(), 1);
+
+        add_vocabulary(&c, " Katip ").unwrap();
+        add_vocabulary(&c, "katip").unwrap(); // duplicate, ignored
+        assert_eq!(vocabulary(&c).unwrap(), vec!["Katip".to_string()]);
+        remove_vocabulary(&c, "Katip").unwrap();
+        assert!(vocabulary(&c).unwrap().is_empty());
+        assert!(add_vocabulary(&c, "  ").is_err());
+    }
+
+    #[test]
+    fn templates_and_tags() {
+        let c = memory();
+        let builtins = templates(&c).unwrap();
+        assert_eq!(builtins.len(), 4);
+        assert!(builtins.iter().all(|t| t.built_in && !t.sections.is_empty()));
+        // built-ins are read-only
+        assert!(save_template(&c, &builtins[0]).is_err());
+        let mut t = builtins[0].clone();
+        t.id = String::new();
+        t.title = "Benim şablonum".into();
+        t.sections.push(Section { title: "Boş".into(), instructions: " ".into() });
+        let id = save_template(&c, &t).unwrap();
+        let mine = template(&c, &id).unwrap().unwrap();
+        assert_eq!(mine.sections.len(), builtins[0].sections.len()); // empty section dropped
+        create_meeting(&c, "m1", "online", "x.wav").unwrap();
+        set_meeting_template(&c, "m1", Some(&id)).unwrap();
+        assert_eq!(meeting_template(&c, "m1").unwrap().unwrap().title, "Benim şablonum");
+        delete_template(&c, &id).unwrap();
+        assert!(meeting_template(&c, "m1").unwrap().is_none()); // FK set null
+
+        tag_meeting(&c, "m1", "Müşteri A", "teal").unwrap();
+        tag_meeting(&c, "m1", "müşteri a", "red").unwrap(); // same tag, case-insensitive
+        let all = tags(&c).unwrap();
+        assert_eq!((all.len(), all[0].count), (1, 1));
+        assert_eq!(list_meetings(&c, None, Some(&all[0].id), 10).unwrap().len(), 1);
+        untag_meeting(&c, "m1", &all[0].id).unwrap();
+        assert!(meeting_tags(&c, "m1").unwrap().is_empty());
+        delete_tag(&c, &all[0].id).unwrap();
+        assert!(tags(&c).unwrap().is_empty());
+    }
+
+    #[test]
+    fn task_editing() {
+        let c = memory();
+        create_meeting(&c, "m1", "online", "x.wav").unwrap();
+        let a = add_task(&c, "m1", " Teklifi gönder ").unwrap();
+        add_task(&c, "m1", "Sözleşmeyi oku").unwrap();
+        assert!(add_task(&c, "m1", "  ").is_err());
+        edit_task(&c, &a, "Teklifi cuma gönder").unwrap();
+        let t = tasks(&c, "m1").unwrap();
+        assert_eq!(t.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["Teklifi cuma gönder", "Sözleşmeyi oku"]);
+        edit_task(&c, &a, "").unwrap();
+        assert_eq!(tasks(&c, "m1").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn brain_note_from_meeting() {
+        let mut c = memory();
+        create_meeting(&c, "m1", "online", "x.wav").unwrap();
+        replace_transcript(&mut c, "m1", "mock", None, &[seg(0, 0, 0, 1000, "selam"), seg(1, 0, 1000, 2000, "merhaba")]).unwrap();
+        save_notes(&mut c, "m1", "Plan", "k", "## Özet\nx", &[NewTask { text: "Yaz".into(), assignee: None }]).unwrap();
+        tag_meeting(&c, "m1", "Proje X", "teal").unwrap();
+        let n = brain_note(&c, "m1").unwrap();
+        assert_eq!(n.participants, vec!["Sen", "Konuşmacı 1"]);
+        assert_eq!(n.tags, vec!["Proje X"]);
+        assert_eq!(n.transcript.len(), 2);
+        set_brain_source(&c, "m1", "notes/toplantilar/a.md").unwrap();
+        assert_eq!(get_meeting(&c, "m1").unwrap().unwrap().brain_source.as_deref(), Some("notes/toplantilar/a.md"));
+    }
+
+    #[test]
+    fn fts_query_is_safe() {
+        assert_eq!(fts_query(r#"bütçe "ne" OR"#), r#""bütçe"* "ne"* "OR"*"#);
+    }
+}
