@@ -84,6 +84,12 @@ export function MeetingView(props: { id: string; isRecording: boolean; onDeleted
       setError(String(e));
     }
   };
+  // Rewriting the notes replaces the title, summary and every task: say so before it happens.
+  const rewrite = (fn: () => Promise<unknown>) => {
+    const done = m?.tasks.filter((t) => t.done).length ?? 0;
+    const msg = `Başlık, özet ve görevler yeniden yazılacak${done ? ` (tamamlanan ${done} görev dahil)` : ""}. Elle yaptığın değişiklikler kaybolur. Devam edilsin mi?`;
+    if (window.confirm(msg)) run(fn);
+  };
 
   const processing = m.status !== "ready" && !props.isRecording;
   const openTasks = m.tasks.filter((t) => !t.done).length;
@@ -116,7 +122,7 @@ export function MeetingView(props: { id: string; isRecording: boolean; onDeleted
           {m.status === "ready" && <ExportButton m={m} segments={segments} />}
           {m.status === "ready" && getAccount() && <ShareButton id={id} />}
           {m.status === "ready" && (
-            <Button size="sm" variant="ghost" onClick={() => run(() => api.rerun(id, "summary"))}>
+            <Button size="sm" variant="ghost" onClick={() => rewrite(() => api.rerun(id, "summary"))}>
               <RefreshCwIcon /> Notları yeniden yaz
             </Button>
           )}
@@ -179,7 +185,7 @@ export function MeetingView(props: { id: string; isRecording: boolean; onDeleted
         >
           {tab === "summary" && (
             <div className="flex flex-col gap-3">
-              {m.status === "ready" && <TemplatePicker value={m.template_id} onChange={(t) => run(() => api.applyTemplate(id, t))} />}
+              {m.status === "ready" && <TemplatePicker value={m.template_id} onChange={(t) => rewrite(() => api.applyTemplate(id, t))} />}
               <Summary m={m} onSave={(v) => run(() => api.updateMeeting(id, "summary_md", v))} />
             </div>
           )}
