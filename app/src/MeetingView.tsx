@@ -13,6 +13,8 @@ import {
   RefreshCwIcon,
   ReplaceIcon,
   Trash2Icon,
+  Link2Icon,
+  Link2OffIcon,
   XIcon,
 } from "lucide-react";
 import { api, formatClock, formatDate, MeetingDetail, Segment, Speaker, Tag, Template } from "@/api";
@@ -110,6 +112,7 @@ export function MeetingView(props: { id: string; isRecording: boolean; onDeleted
             ))}
           {m.status === "ready" && <FindReplace onRun={(f, r, v) => run(() => api.replaceInMeeting(id, f, r, v))} />}
           {m.status === "ready" && <ExportButton m={m} segments={segments} />}
+          {m.status === "ready" && getAccount() && <ShareButton id={id} />}
           {m.status === "ready" && (
             <Button size="sm" variant="ghost" onClick={() => run(() => api.rerun(id, "summary"))}>
               <RefreshCwIcon /> Notları yeniden yaz
@@ -754,5 +757,34 @@ function ExportButton(props: { m: MeetingDetail; segments: Segment[] }) {
     <Button size="sm" variant="ghost" onClick={() => copy().catch(() => {})} title="Özet, görevler, notlar ve transkript tek Markdown belgesi">
       {done ? <CheckIcon /> : <CopyIcon />} {done ? "Kopyalandı" : "Markdown"}
     </Button>
+  );
+}
+
+/** Account only: a read-only link to the notes (summary and tasks, not the transcript). */
+function ShareButton({ id }: { id: string }) {
+  const [token, setToken] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    api.getShare(id).then(setToken).catch(() => {});
+  }, [id]);
+  const link = (t: string) => `${getAccount()!.server}/s/${t}`;
+  async function share() {
+    const t = token ?? (await api.shareMeeting(id, true));
+    setToken(t);
+    if (t) await navigator.clipboard.writeText(link(t)).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  }
+  return (
+    <span className="flex items-center">
+      <Button size="sm" variant="ghost" onClick={() => share().catch(() => {})} title="Özet ve görevler için salt okunur bağlantı (transkript ve ses paylaşılmaz)">
+        {copied ? <CheckIcon /> : <Link2Icon />} {copied ? "Bağlantı kopyalandı" : token ? "Bağlantıyı kopyala" : "Paylaş"}
+      </Button>
+      {token && (
+        <Button size="icon-sm" variant="ghost" title="Paylaşımı kapat" onClick={() => api.shareMeeting(id, false).then(setToken).catch(() => {})}>
+          <Link2OffIcon />
+        </Button>
+      )}
+    </span>
   );
 }

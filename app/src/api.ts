@@ -125,6 +125,9 @@ export const api = {
   editTask: (id: string, text: string) => invoke<void>("edit_task", { id, text }),
   rerun: (id: string, stage?: string) => invoke<void>("rerun", { id, stage: stage ?? null }),
   deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
+  /** Account only: the meeting's read-only link token, if shared. */
+  getShare: (id: string) => invoke<string | null>("get_share", { id }),
+  shareMeeting: (id: string, on: boolean) => invoke<string | null>("share_meeting", { id, on }),
   replaceInMeeting: (id: string, find: string, replace: string, addToVocabulary: boolean) =>
     invoke<number>("replace_in_meeting", { id, find, replace, addToVocabulary }),
   allTasks: (includeDone: boolean) => invoke<TaskWithMeeting[]>("all_tasks", { includeDone }),

@@ -17,7 +17,13 @@ pub fn open(path: &std::path::Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS sessions (
            token_hash TEXT PRIMARY KEY,
            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-           created_at INTEGER NOT NULL);",
+           created_at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS shares (
+           token TEXT PRIMARY KEY,
+           user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+           meeting_id TEXT NOT NULL,
+           created_at INTEGER NOT NULL,
+           UNIQUE (user_id, meeting_id));",
     )?;
     Ok(conn)
 }
@@ -97,6 +103,37 @@ pub fn logout(conn: &Connection, token: &str) -> Result<()> {
     Ok(())
 }
 
+/// The read-only link token of a meeting, if it is shared.
+pub fn share_token(conn: &Connection, user_id: &str, meeting_id: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT token FROM shares WHERE user_id = ?1 AND meeting_id = ?2", [user_id, meeting_id], |r| r.get(0))
+        .optional()?)
+}
+
+/// Shares a meeting (keeping an existing link) or stops sharing it. Returns the token when shared.
+pub fn set_shared(conn: &Connection, user_id: &str, meeting_id: &str, on: bool) -> Result<Option<String>> {
+    if !on {
+        conn.execute("DELETE FROM shares WHERE user_id = ?1 AND meeting_id = ?2", [user_id, meeting_id])?;
+        return Ok(None);
+    }
+    if let Some(t) = share_token(conn, user_id, meeting_id)? {
+        return Ok(Some(t));
+    }
+    let token = hex::encode(rand::random::<[u8; 16]>());
+    conn.execute(
+        "INSERT INTO shares (token, user_id, meeting_id, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![token, user_id, meeting_id, now_ms()],
+    )?;
+    Ok(Some(token))
+}
+
+/// (user id, meeting id) behind a share link.
+pub fn shared(conn: &Connection, token: &str) -> Result<Option<(String, String)>> {
+    Ok(conn
+        .query_row("SELECT user_id, meeting_id FROM shares WHERE token = ?1", [token], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,5 +154,12 @@ mod tests {
         assert!(session_user(&conn, "baska").unwrap().is_none());
         logout(&conn, &t).unwrap();
         assert!(session_user(&conn, &t).unwrap().is_none());
+
+        let s = set_shared(&conn, &id, "m1", true).unwrap().unwrap();
+        assert_eq!(set_shared(&conn, &id, "m1", true).unwrap().unwrap(), s, "sharing again keeps the link");
+        assert_eq!(shared(&conn, &s).unwrap(), Some((id.clone(), "m1".into())));
+        assert_eq!(set_shared(&conn, &id, "m1", false).unwrap(), None);
+        assert!(shared(&conn, &s).unwrap().is_none());
+        assert!(share_token(&conn, &id, "m1").unwrap().is_none());
     }
 }

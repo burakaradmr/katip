@@ -132,6 +132,15 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
             srv.enqueue(user, &id);
             ok(())
         }
+        // A read-only link to the meeting's notes (not its transcript or audio).
+        "get_share" => ok(crate::accounts::share_token(&srv.accounts.lock().unwrap(), &user.id, &arg::<String>(a, "id")?)?),
+        "share_meeting" => {
+            let id: String = arg(a, "id")?;
+            if db::get_meeting(&conn, &id)?.is_none() {
+                return Err(anyhow::anyhow!("toplantı yok").into());
+            }
+            ok(crate::accounts::set_shared(&srv.accounts.lock().unwrap(), &user.id, &id, arg(a, "on")?)?)
+        }
         "list_tags" => ok(db::tags(&conn)?),
         "tag_meeting" => ok(db::tag_meeting(&conn, &arg::<String>(a, "meetingId")?, &arg::<String>(a, "name")?, "teal")?),
         "untag_meeting" => ok(db::untag_meeting(&conn, &arg::<String>(a, "meetingId")?, &arg::<String>(a, "tagId")?)?),

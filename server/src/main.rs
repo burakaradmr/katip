@@ -200,6 +200,22 @@ async fn logout(State(srv): State<Srv>, headers: HeaderMap, Query(q): Query<Hash
     Ok(Json(json!(null)))
 }
 
+/// A shared meeting for anyone with the link: title, date, notes, tasks and who took part.
+async fn share(State(srv): State<Srv>, Path(token): Path<String>) -> Result<Json<Value>, ApiError> {
+    let not_found = || ApiError(StatusCode::NOT_FOUND, "bu bağlantı artık geçerli değil".into());
+    let (uid, mid) = accounts::shared(&srv.accounts.lock().unwrap(), &token)?.ok_or_else(not_found)?;
+    let user = srv.user(&uid)?;
+    let m = db::get_meeting(&user.db.lock().unwrap(), &mid)?.ok_or_else(not_found)?;
+    Ok(Json(json!({
+        "title": m.row.title,
+        "started_at": m.row.started_at,
+        "ended_at": m.row.ended_at,
+        "summary_md": m.summary_md,
+        "speakers": m.speakers.iter().map(|s| &s.name).collect::<Vec<_>>(),
+        "tasks": m.tasks.iter().map(|t| json!({ "text": t.text, "done": t.done, "assignee": t.assignee })).collect::<Vec<_>>(),
+    })))
+}
+
 /// A token for Claude's MCP connection: its own session, so signing out of the app does not cut it.
 async fn mcp_token(State(srv): State<Srv>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>, ApiError> {
     let user = auth(&srv, &headers, &q)?;
@@ -447,6 +463,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/auth/me", get(me))
         .route("/api/auth/mcp_token", post(mcp_token))
         .route("/api/mcp", post(mcp_http))
+        .route("/api/share/{token}", get(share))
         .route("/api/rpc/{cmd}", post(rpc_handler))
         .route("/api/upload", post(upload).layer(DefaultBodyLimit::disable()))
         .route("/api/import_audio", post(import_audio).layer(DefaultBodyLimit::disable()))
