@@ -261,7 +261,17 @@ async fn upload(
         Some("online") => "online",
         _ => "in_person",
     };
-    let ext: String = q.get("ext").cloned().unwrap_or_else(|| "webm".into()).chars().filter(|c| c.is_ascii_alphanumeric()).take(5).collect();
+    let ext = q.get("ext").map(String::as_str).unwrap_or("webm");
+    // The demuxer is fixed per extension: left to probe, ffmpeg would also follow a playlist
+    // (HLS, concat) to local files or URLs.
+    let demuxer = match ext {
+        "wav" => "wav",
+        "webm" => "matroska",
+        "mp4" | "m4a" => "mov",
+        "ogg" => "ogg",
+        "mp3" => "mp3",
+        _ => return Err(anyhow::anyhow!("desteklenmeyen ses biçimi").into()),
+    };
     // `id`: a meeting started with start_recording; otherwise a new one.
     let existing = q.get("id").cloned();
     if let Some(id) = &existing {
@@ -275,20 +285,14 @@ async fn upload(
     let raw = audio.join(format!("{id}.upload.{ext}"));
     let wav = audio.join(format!("{id}.wav"));
 
-    let mut file = tokio::fs::File::create(&raw).await.map_err(anyhow::Error::from)?;
-    let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| anyhow::anyhow!("yükleme kesildi: {e}"))?;
-        tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await.map_err(anyhow::Error::from)?;
-    }
-    drop(file);
+    save_body(body, &raw).await?;
 
     if ext == "wav" {
         tokio::fs::rename(&raw, &wav).await.map_err(anyhow::Error::from)?;
     } else {
         // 16 kHz PCM with a plain 44-byte header, which wav::extract_clip expects.
         let out = tokio::process::Command::new("ffmpeg")
-            .args(["-nostdin", "-y", "-i"])
+            .args(["-nostdin", "-y", "-protocol_whitelist", "file", "-f", demuxer, "-i"])
             .arg(&raw)
             .args(["-ar", "16000", "-c:a", "pcm_s16le", "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact"])
             .arg(&wav)
@@ -347,16 +351,34 @@ async fn import_audio(
         return Ok(Json(json!(false)));
     }
     let part = path.with_extension("part");
-    let mut file = tokio::fs::File::create(&part).await.map_err(anyhow::Error::from)?;
-    let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| anyhow::anyhow!("yükleme kesildi: {e}"))?;
-        tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await.map_err(anyhow::Error::from)?;
-    }
-    drop(file);
+    save_body(body, &part).await?;
     tokio::fs::rename(&part, &path).await.map_err(anyhow::Error::from)?;
     srv.emit(&user, "meeting:status", json!(id));
     Ok(Json(json!(true)))
+}
+
+/// Uploads are capped so that one account cannot fill the disk; about 9 hours of the
+/// desktop's two-channel 16 kHz WAV. A cut-off or oversized upload leaves no file.
+const MAX_UPLOAD: u64 = 2 << 30;
+
+async fn save_body(body: Body, path: &std::path::Path) -> Result<(), ApiError> {
+    let res: anyhow::Result<()> = async {
+        let mut file = tokio::fs::File::create(path).await?;
+        let mut stream = body.into_data_stream();
+        let mut n = 0u64;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| anyhow::anyhow!("yükleme kesildi: {e}"))?;
+            n += chunk.len() as u64;
+            anyhow::ensure!(n <= MAX_UPLOAD, "kayıt çok büyük (en fazla 2 GB)");
+            tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await?;
+        }
+        Ok(())
+    }
+    .await;
+    if res.is_err() {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    Ok(res?)
 }
 
 fn wav_duration_ms(path: &std::path::Path) -> Option<i64> {
