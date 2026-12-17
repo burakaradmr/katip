@@ -40,7 +40,10 @@ async fn process(app: &AppHandle, id: &str) -> Result<()> {
         match_voices: None,
     };
     let r = stages::run(&cx, id).await;
-    notify_done(app, id, r.as_ref().err());
+    let row = db::get_meeting(&state.db.lock().unwrap(), id).ok().flatten().map(|m| m.row);
+    if let Some(row) = row {
+        notify_done(app, &row.title, row.short_summary.as_deref(), r.as_ref().err().map(|e| format!("{e:#}")).as_deref());
+    }
     r?;
 
     // "Beyne ekleme modu": add finished meetings to the Obsidian vault once.
@@ -63,18 +66,37 @@ async fn process(app: &AppHandle, id: &str) -> Result<()> {
 }
 
 /// A notification when a meeting's notes are ready (or it failed), unless Katip is in front.
-fn notify_done(app: &AppHandle, id: &str, err: Option<&anyhow::Error>) {
+fn notify_done(app: &AppHandle, meeting: &str, summary: Option<&str>, err: Option<&str>) {
     use tauri_plugin_notification::NotificationExt;
     if app.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false) {
         return;
     }
-    let row = db::get_meeting(&app.state::<AppState>().db.lock().unwrap(), id).ok().flatten().map(|m| m.row);
-    let Some(row) = row else { return };
     let (title, body) = match err {
-        None => ("Notlar hazır", format!("{}\n{}", row.title, row.short_summary.unwrap_or_default())),
-        Some(e) => ("Toplantı işlenemedi", format!("{}\n{e:#}", row.title)),
+        None => ("Notlar hazır", format!("{meeting}\n{}", summary.unwrap_or_default())),
+        Some(e) => ("Toplantı işlenemedi", format!("{meeting}\n{e}")),
     };
     let _ = app.notification().builder().title(title).body(body.trim()).show();
+}
+
+/// Signed in, the server does the work: look in on the uploaded meeting until it is done.
+/// shortcut: polls every 20 s for up to 2 hours; the desktop has no event stream from the server.
+async fn notify_when_ready(app: AppHandle, server: String, token: String, id: String) {
+    let client = reqwest::Client::new();
+    for _ in 0..360 {
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        let m = async {
+            let r = client.post(format!("{server}/api/rpc/get_meeting")).bearer_auth(&token).json(&serde_json::json!({ "id": id }));
+            r.timeout(std::time::Duration::from_secs(20)).send().await?.error_for_status()?.json::<serde_json::Value>().await
+        };
+        let Ok(m) = m.await else { continue };
+        let title = m["title"].as_str().unwrap_or_default();
+        match m["status"].as_str() {
+            Some("ready") => return notify_done(&app, title, m["short_summary"].as_str(), None),
+            Some("failed") => return notify_done(&app, title, None, Some(m["error"].as_str().unwrap_or("bilinmeyen hata"))),
+            Some(_) => {}
+            None => return, // deleted on the server
+        }
+    }
 }
 
 /// Signed in: send the finished recording (and the notes typed during it) to the server,
@@ -119,6 +141,7 @@ async fn upload(app: &AppHandle, id: &str, server: &str, token: &str) -> Result<
     db::delete_meeting(&state.db.lock().unwrap(), id)?;
     let _ = std::fs::remove_file(&path);
     let _ = app.emit("meeting:uploaded", serde_json::json!({ "from": id, "to": server_id }));
+    tauri::async_runtime::spawn(notify_when_ready(app.clone(), server.into(), token.into(), server_id));
     Ok(())
 }
 
