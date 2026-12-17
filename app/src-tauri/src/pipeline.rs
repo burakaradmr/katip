@@ -39,7 +39,9 @@ async fn process(app: &AppHandle, id: &str) -> Result<()> {
         notify: &notify,
         match_voices: None,
     };
-    stages::run(&cx, id).await?;
+    let r = stages::run(&cx, id).await;
+    notify_done(app, id, r.as_ref().err());
+    r?;
 
     // "Beyne ekleme modu": add finished meetings to the Obsidian vault once.
     // Demo transcripts stay out of the brain.
@@ -58,6 +60,21 @@ async fn process(app: &AppHandle, id: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A notification when a meeting's notes are ready (or it failed), unless Katip is in front.
+fn notify_done(app: &AppHandle, id: &str, err: Option<&anyhow::Error>) {
+    use tauri_plugin_notification::NotificationExt;
+    if app.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false) {
+        return;
+    }
+    let row = db::get_meeting(&app.state::<AppState>().db.lock().unwrap(), id).ok().flatten().map(|m| m.row);
+    let Some(row) = row else { return };
+    let (title, body) = match err {
+        None => ("Notlar hazır", format!("{}\n{}", row.title, row.short_summary.unwrap_or_default())),
+        Some(e) => ("Toplantı işlenemedi", format!("{}\n{e:#}", row.title)),
+    };
+    let _ = app.notification().builder().title(title).body(body.trim()).show();
 }
 
 /// Signed in: send the finished recording (and the notes typed during it) to the server,
