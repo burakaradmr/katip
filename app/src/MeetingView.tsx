@@ -343,11 +343,24 @@ function Transcript(props: { meetingId: string; segments: Segment[] }) {
     audioUrl(props.meetingId).then(setSrc, () => setSrc(null));
   }, [props.meetingId]);
   const player = !!src && !failed;
-  const seek = (ms: number) => {
+  const mixed = useRef(false);
+  // Desktop recordings of online meetings are stereo, you on the left and the others on the
+  // right: mixed to mono they sound like one room. (Not in the browser: its recordings are
+  // mono, and iOS stops Web Audio playback when the screen locks.)
+  const play = () => {
     const a = audio.current;
     if (!a) return;
-    a.currentTime = ms / 1000;
+    if (isTauri && !mixed.current) {
+      mixed.current = true;
+      const ctx = new AudioContext();
+      const mono = new GainNode(ctx, { gain: 1.6, channelCount: 1, channelCountMode: "explicit", channelInterpretation: "speakers" });
+      ctx.createMediaElementSource(a).connect(mono).connect(ctx.destination);
+    }
     a.play().catch(() => {});
+  };
+  const seek = (ms: number) => {
+    if (audio.current) audio.current.currentTime = ms / 1000;
+    play();
   };
 
   // Consecutive lines from the same speaker are shown as one block.
@@ -364,6 +377,7 @@ function Transcript(props: { meetingId: string; segments: Segment[] }) {
           <audio
             ref={audio}
             src={src}
+            crossOrigin="anonymous"
             preload="metadata"
             onLoadedMetadata={(e) => setDur(e.currentTarget.duration * 1000)}
             onTimeUpdate={(e) => setAt(e.currentTarget.currentTime * 1000)}
@@ -375,7 +389,7 @@ function Transcript(props: { meetingId: string; segments: Segment[] }) {
             size="icon-sm"
             variant="ghost"
             aria-label={playing ? "Duraklat" : "Kaydı dinle"}
-            onClick={() => (playing ? audio.current?.pause() : audio.current?.play().catch(() => {}))}
+            onClick={() => (playing ? audio.current?.pause() : play())}
           >
             {playing ? <PauseIcon /> : <PlayIcon />}
           </Button>
