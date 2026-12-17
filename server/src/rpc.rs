@@ -74,6 +74,7 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
         "update_meeting" => ok(db::update_text_field(&conn, &arg::<String>(a, "id")?, &arg::<String>(a, "field")?, &arg::<String>(a, "value")?)?),
         "add_task" => ok(db::add_task(&conn, &arg::<String>(a, "meetingId")?, &arg::<String>(a, "text")?)?),
         "edit_task" => ok(db::edit_task(&conn, &arg::<String>(a, "id")?, &arg::<String>(a, "text")?)?),
+        "set_task_due" => ok(db::set_task_due(&conn, &arg::<String>(a, "id")?, arg::<Option<String>>(a, "due")?.as_deref())?),
         "set_task_done" => ok(db::set_task_done(&conn, &arg::<String>(a, "id")?, arg(a, "done")?)?),
         "rerun" => {
             let id: String = arg(a, "id")?;

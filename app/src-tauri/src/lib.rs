@@ -199,6 +199,11 @@ fn add_task(state: State<AppState>, meeting_id: String, text: String) -> CmdResu
 }
 
 #[tauri::command]
+fn set_task_due(state: State<AppState>, id: String, due: Option<String>) -> CmdResult<()> {
+    db::set_task_due(&state.db.lock().unwrap(), &id, due.as_deref()).map_err(anyerr)
+}
+
+#[tauri::command]
 fn edit_task(state: State<AppState>, id: String, text: String) -> CmdResult<()> {
     db::edit_task(&state.db.lock().unwrap(), &id, &text).map_err(anyerr)
 }
@@ -518,6 +523,7 @@ pub fn run() {
             set_task_done,
             add_task,
             edit_task,
+            set_task_due,
             rerun,
             replace_in_meeting,
             all_tasks,

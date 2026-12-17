@@ -27,6 +27,8 @@ export interface Task {
   text: string;
   done: boolean;
   assignee: string | null;
+  /** Local date, YYYY-MM-DD. */
+  due: string | null;
 }
 
 export interface MeetingDetail extends MeetingRow {
@@ -123,6 +125,7 @@ export const api = {
   setTaskDone: (id: string, done: boolean) => invoke<void>("set_task_done", { id, done }),
   addTask: (meetingId: string, text: string) => invoke<string>("add_task", { meetingId, text }),
   editTask: (id: string, text: string) => invoke<void>("edit_task", { id, text }),
+  setTaskDue: (id: string, due: string | null) => invoke<void>("set_task_due", { id, due }),
   rerun: (id: string, stage?: string) => invoke<void>("rerun", { id, stage: stage ?? null }),
   deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
   /** Account only: the meeting's read-only link token, if shared. */

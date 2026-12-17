@@ -7,8 +7,17 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Button } from "@/components/ui/button";
 import { EmptyState, FadeIn, PageTitle, SPRING, StatusBadge } from "@/components/app-ui";
 import type { View } from "./App";
+import { daysUntil, DueDate } from "./DueDate";
 
 const WEEK = 7 * 24 * 3600 * 1000;
+
+/** "2 gecikmiş · 1 bugün" for open tasks with deadlines, else where they come from. */
+function dueFoot(tasks: TaskWithMeeting[]) {
+  const late = tasks.filter((t) => t.due && daysUntil(t.due) < 0).length;
+  const today = tasks.filter((t) => t.due && daysUntil(t.due) === 0).length;
+  const parts = [late && `${late} gecikmiş`, today && `${today} bugün`].filter(Boolean);
+  return parts.length ? parts.join(" · ") : "tüm toplantılarda";
+}
 
 function minutes(ms: number) {
   const m = Math.round(ms / 60000);
@@ -39,7 +48,7 @@ export function OverviewView(props: {
   const stats = [
     { label: "Bu hafta toplantı", value: String(thisWeek.length), foot: `geçen hafta ${lastWeek.length}` },
     { label: "Bu hafta kayıt", value: minutes(dur(thisWeek)), foot: `geçen hafta ${minutes(dur(lastWeek))}` },
-    { label: "Açık görev", value: String(tasks.length), foot: "tüm toplantılarda" },
+    { label: "Açık görev", value: String(tasks.length), foot: dueFoot(tasks) },
     { label: "İşlenen", value: String(pending), foot: pending ? "sırada veya işleniyor" : "hepsi hazır" },
   ];
 
@@ -166,7 +175,7 @@ export function OverviewView(props: {
                         layout
                         exit={{ opacity: 0, height: 0 }}
                         transition={SPRING}
-                        className="flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-muted/50"
+                        className="group flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-muted/50"
                       >
                         <input
                           type="checkbox"
@@ -175,6 +184,7 @@ export function OverviewView(props: {
                           aria-label="Tamamlandı"
                         />
                         <span className="flex-1 text-sm">{t.text}</span>
+                        <DueDate due={t.due} done={false} onChange={(due) => api.setTaskDue(t.id, due).then(loadTasks)} />
                         {t.assignee && <span className="text-xs text-muted-foreground">{t.assignee}</span>}
                         {t.meeting_id && (
                           <Button variant="link" size="sm" className="h-auto px-0 text-xs text-muted-foreground" onClick={() => props.onOpenMeeting(t.meeting_id!)}>

@@ -27,6 +27,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { ExpandingTabList } from "@/components/ui/expanding-tabs";
 import { EmptyState, FadeIn, SELECT, SPRING, StatusBadge } from "@/components/app-ui";
 import { ChatPanel } from "./ChatPanel";
+import { DueDate } from "./DueDate";
 
 type Tab = "summary" | "transcript" | "tasks" | "scratchpad" | "ask";
 
@@ -194,6 +195,7 @@ export function MeetingView(props: { id: string; isRecording: boolean; onDeleted
               tasks={m.tasks}
               onToggle={(t, done) => run(() => api.setTaskDone(t, done))}
               onEdit={(t, text) => run(() => api.editTask(t, text))}
+              onDue={(t, due) => run(() => api.setTaskDue(t, due))}
               onAdd={(text) => run(() => api.addTask(id, text))}
             />
           )}
@@ -392,6 +394,7 @@ function TaskList(props: {
   tasks: MeetingDetail["tasks"];
   onToggle: (id: string, done: boolean) => void;
   onEdit: (id: string, text: string) => void;
+  onDue: (id: string, due: string | null) => void;
   onAdd: (text: string) => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
@@ -430,6 +433,7 @@ function TaskList(props: {
                   {t.text}
                 </span>
               )}
+              <DueDate due={t.due} done={t.done} onChange={(due) => props.onDue(t.id, due)} />
               {t.assignee && <Badge variant="outline">{t.assignee}</Badge>}
               <button
                 className="text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-foreground"

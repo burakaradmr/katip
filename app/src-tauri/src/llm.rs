@@ -27,6 +27,8 @@ pub struct NoteTask {
     pub text: String,
     #[serde(default)]
     pub assignee: String,
+    #[serde(default)]
+    pub due: String,
 }
 
 impl Notes {
@@ -37,6 +39,7 @@ impl Notes {
             .map(|t| NewTask {
                 text: t.text.trim().into(),
                 assignee: Some(t.assignee.clone()),
+                due: crate::db::valid_due(Some(&t.due)),
             })
             .collect()
     }
@@ -56,8 +59,8 @@ pub fn notes_schema() -> serde_json::Value {
             "summary_md": {"type": "string"},
             "tasks": {"type": "array", "items": {
                 "type": "object",
-                "properties": {"text": {"type": "string"}, "assignee": {"type": "string"}},
-                "required": ["text", "assignee"],
+                "properties": {"text": {"type": "string"}, "assignee": {"type": "string"}, "due": {"type": "string"}},
+                "required": ["text", "assignee", "due"],
                 "additionalProperties": false
             }}
         },
@@ -87,6 +90,7 @@ pub fn notes_prompt(
     template: Option<&Template>,
     summary_language: &str,
     speakers: &[String],
+    meeting_date: &str,
 ) -> String {
     let structure = match template {
         Some(t) => {
@@ -104,7 +108,7 @@ pub fn notes_prompt(
          - title: 3-7 words naming the meeting's main subject.\n\
          - short_summary: one sentence.\n\
          - summary_md: Markdown. {structure}\n\
-         - tasks: concrete action items someone committed to or was asked to do. `assignee` is the person's name exactly as in the transcript, or \"\" if unclear. No tasks invented.\n\
+         - tasks: concrete action items someone committed to or was asked to do. `assignee` is the person's name exactly as in the transcript, or \"\" if unclear. `due` is the deadline as YYYY-MM-DD when one was said (resolve words like \"yarın\", \"cuma\", \"haftaya\" from the meeting date, {meeting_date}), else \"\". No tasks invented.\n\
          Only use facts in the transcript. Names of speakers: {speakers}.\n\
          The scratchpad holds the user's own notes; use it to understand priorities but do not copy it verbatim.\n\n\
          <scratchpad>\n{scratchpad}\n</scratchpad>\n\n<transcript>\n{transcript}</transcript>",
@@ -321,8 +325,8 @@ fn demo_notes() -> Notes {
         short_summary: "Demo özet: Claude anahtarı veya aboneliği bağlanınca gerçek özet yazılacak.".into(),
         summary_md: "## Özet\nBu bir demo özetidir. Ayarlar'dan Claude API anahtarı ekle ya da abonelik modunu seç.\n\n## Bütçe\n- Rakamlar cuma gününe kadar gönderilecek.\n- Tasarım taslağı pazartesi paylaşılacak.".into(),
         tasks: vec![
-            NoteTask { text: "Bütçe rakamlarını cuma gününe kadar gönder".into(), assignee: "Sen".into() },
-            NoteTask { text: "Tasarım taslağını pazartesi paylaş".into(), assignee: String::new() },
+            NoteTask { text: "Bütçe rakamlarını cuma gününe kadar gönder".into(), assignee: "Sen".into(), due: String::new() },
+            NoteTask { text: "Tasarım taslağını pazartesi paylaş".into(), assignee: String::new(), due: String::new() },
         ],
     }
 }
@@ -358,8 +362,21 @@ mod tests {
             title: "Satış".into(),
             sections: vec![("Müşteri".into(), "kim, ne istiyor".into())],
         };
-        let p = notes_prompt("[00:00] Sen: selam\n", "", Some(&t), "tr", &["Sen".into()]);
+        let p = notes_prompt("[00:00] Sen: selam\n", "", Some(&t), "tr", &["Sen".into()], "2026-12-17, Thursday");
         assert!(p.contains("- Müşteri: kim, ne istiyor"));
         assert!(p.contains("<transcript>\n[00:00] Sen: selam"));
+    }
+
+    #[tokio::test]
+    #[ignore = "calls the Claude CLI (subscription)"]
+    async fn resolves_spoken_deadlines() {
+        let t = "[00:00] Ayşe: Bütçe rakamlarını cumaya kadar gönderir misin?\n[00:04] Sen: Tamam, cuma gönderirim.\n\
+                 [00:08] Ayşe: Ben de sunumu haftaya salı bitiririm.\n[00:12] Sen: Bir de logoya bakarız, acelesi yok.\n";
+        let p = notes_prompt(t, "", None, "tr", &["Ayşe".into(), "Sen".into()], "2026-12-17, Thursday");
+        let n = cli_notes(&p).await.unwrap();
+        let due: Vec<_> = n.tasks.iter().map(|t| (t.text.as_str(), t.due.as_str())).collect();
+        println!("{due:?}");
+        assert!(due.iter().any(|(_, d)| *d == "2026-12-18"), "cuma -> Friday 18th");
+        assert!(due.iter().any(|(_, d)| *d == "2026-12-22"), "haftaya salı -> Tuesday 22nd");
     }
 }

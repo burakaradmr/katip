@@ -85,7 +85,10 @@ async fn run_inner(cx: &Ctx<'_>, id: &str) -> Result<()> {
         let prompt = {
             let conn = cx.db.lock().unwrap();
             let segs = db::transcript(&conn, id)?;
-            let (_, scratchpad, _) = db::meeting_for_prompt(&conn, id)?;
+            let (_, scratchpad, started_at) = db::meeting_for_prompt(&conn, id)?;
+            let (date, weekday) = db::local_date(&conn, started_at)?;
+            const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+            let meeting_date = format!("{date}, {}", DAYS[weekday.rem_euclid(7) as usize]);
             let mut names: Vec<String> = segs.iter().map(|s| s.speaker_name.clone()).collect();
             names.sort();
             names.dedup();
@@ -93,7 +96,7 @@ async fn run_inner(cx: &Ctx<'_>, id: &str) -> Result<()> {
                 title: t.title,
                 sections: t.sections.into_iter().map(|s| (s.title, s.instructions)).collect(),
             });
-            llm::notes_prompt(&llm::format_transcript(&segs), &scratchpad, template.as_ref(), &settings.summary_language, &names)
+            llm::notes_prompt(&llm::format_transcript(&segs), &scratchpad, template.as_ref(), &settings.summary_language, &names, &meeting_date)
         };
         let notes = llm::write_notes(&cx.llm, &prompt).await?;
         db::save_notes(

@@ -227,7 +227,7 @@ async fn mcp_http(State(srv): State<Srv>, headers: HeaderMap, Query(q): Query<Ha
     let user = auth(&srv, &headers, &q)?;
     user.db.clear_poison();
     let reply = mcp::handle(&user.db.lock().unwrap(), &msg);
-    if matches!(msg["params"]["name"].as_str(), Some("add_task" | "set_task_done")) {
+    if matches!(msg["params"]["name"].as_str(), Some("add_task" | "set_task_done" | "set_task_due")) {
         srv.emit(&user, "meeting:status", Value::Null);
     }
     Ok(match reply {

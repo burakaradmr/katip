@@ -7,6 +7,7 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState, PageTitle, SPRING, Toggle } from "@/components/app-ui";
+import { DueDate } from "./DueDate";
 
 export function TasksView(props: { onOpenMeeting: (id: string) => void; onChanged: () => void }) {
   const [tasks, setTasks] = useState<TaskWithMeeting[]>([]);
@@ -38,7 +39,7 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
                   initial={{ opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0, transition: { ...SPRING, delay: Math.min(i, 10) * 0.02 } }}
                   exit={{ opacity: 0, height: 0 }}
-                  className="flex items-center gap-3 border-b px-4 py-2.5 last:border-b-0"
+                  className="group flex items-center gap-3 border-b px-4 py-2.5 last:border-b-0"
                 >
                   <input
                     type="checkbox"
@@ -48,6 +49,7 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
                     onChange={(e) => api.setTaskDone(t.id, e.target.checked).then(() => (load(), props.onChanged()))}
                   />
                   <span className={cn("flex-1 text-sm", t.done && "text-muted-foreground line-through")}>{t.text}</span>
+                  <DueDate due={t.due} done={t.done} onChange={(due) => api.setTaskDue(t.id, due).then(load)} />
                   {t.assignee && <Badge variant="outline">{t.assignee}</Badge>}
                   {t.meeting_id && (
                     <Button variant="link" size="sm" className="h-auto px-0 text-xs text-muted-foreground" onClick={() => props.onOpenMeeting(t.meeting_id!)}>

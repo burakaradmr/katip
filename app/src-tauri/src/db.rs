@@ -10,6 +10,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_builtin_templates.sql"),
     include_str!("../migrations/0003_brain.sql"),
     include_str!("../migrations/0004_voice.sql"),
+    include_str!("../migrations/0005_task_due.sql"),
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -68,6 +69,9 @@ pub struct Task {
     pub text: String,
     pub done: bool,
     pub assignee: Option<String>,
+    /// Local date, YYYY-MM-DD.
+    #[serde(default)]
+    pub due: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -304,7 +308,7 @@ pub fn speakers(conn: &Connection, meeting_id: &str) -> Result<Vec<Speaker>> {
 
 pub fn tasks(conn: &Connection, meeting_id: &str) -> Result<Vec<Task>> {
     let mut st = conn.prepare(
-        "SELECT t.id, t.text, t.done, p.name FROM tasks t LEFT JOIN people p ON p.id = t.assignee_id
+        "SELECT t.id, t.text, t.done, p.name, t.due FROM tasks t LEFT JOIN people p ON p.id = t.assignee_id
          WHERE t.meeting_id = ?1 ORDER BY t.position, t.created_at",
     )?;
     let rows = st.query_map([meeting_id], |r| {
@@ -313,6 +317,7 @@ pub fn tasks(conn: &Connection, meeting_id: &str) -> Result<Vec<Task>> {
             text: r.get(1)?,
             done: r.get(2)?,
             assignee: r.get(3)?,
+            due: r.get(4)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -502,6 +507,34 @@ pub fn people(conn: &Connection) -> Result<Vec<String>> {
 pub struct NewTask {
     pub text: String,
     pub assignee: Option<String>,
+    #[serde(default)]
+    pub due: Option<String>,
+}
+
+/// A YYYY-MM-DD date, or None.
+pub fn valid_due(due: Option<&str>) -> Option<String> {
+    let d = due?.trim();
+    let b = d.as_bytes();
+    let ok = b.len() == 10 && b[4] == b'-' && b[7] == b'-' && d.chars().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
+    ok.then(|| d.to_string())
+}
+
+pub fn set_task_due(conn: &Connection, id: &str, due: Option<&str>) -> Result<()> {
+    let n = conn.execute(
+        "UPDATE tasks SET due = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, valid_due(due), now_ms()],
+    )?;
+    anyhow::ensure!(n == 1, "görev bulunamadı");
+    Ok(())
+}
+
+/// The local calendar date (YYYY-MM-DD) and weekday (0 = Sunday) of a time in ms.
+pub fn local_date(conn: &Connection, ms: i64) -> Result<(String, i64)> {
+    Ok(conn.query_row(
+        "SELECT date(?1 / 1000, 'unixepoch', 'localtime'), CAST(strftime('%w', ?1 / 1000, 'unixepoch', 'localtime') AS INTEGER)",
+        [ms],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
 }
 
 pub fn save_notes(
@@ -536,9 +569,9 @@ pub fn save_notes(
             None => None::<String>,
         };
         tx.execute(
-            "INSERT INTO tasks (id, meeting_id, text, assignee_id, position, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-            params![new_id(), meeting_id, t.text, assignee, i as i64, now],
+            "INSERT INTO tasks (id, meeting_id, text, assignee_id, position, created_at, updated_at, due)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+            params![new_id(), meeting_id, t.text, assignee, i as i64, now, valid_due(t.due.as_deref())],
         )?;
     }
     tx.commit()?;
@@ -760,10 +793,10 @@ pub struct TaskWithMeeting {
 
 pub fn all_tasks(conn: &Connection, include_done: bool) -> Result<Vec<TaskWithMeeting>> {
     let mut st = conn.prepare(
-        "SELECT t.id, t.text, t.done, p.name, m.id, m.title, m.started_at
+        "SELECT t.id, t.text, t.done, p.name, m.id, m.title, m.started_at, t.due
          FROM tasks t LEFT JOIN people p ON p.id = t.assignee_id LEFT JOIN meetings m ON m.id = t.meeting_id
          WHERE ?1 OR t.done = 0
-         ORDER BY t.done, m.started_at DESC, t.position LIMIT 1000",
+         ORDER BY t.done, t.due IS NULL, t.due, m.started_at DESC, t.position LIMIT 1000",
     )?;
     let rows = st.query_map([include_done], |r| {
         Ok(TaskWithMeeting {
@@ -772,6 +805,7 @@ pub fn all_tasks(conn: &Connection, include_done: bool) -> Result<Vec<TaskWithMe
                 text: r.get(1)?,
                 done: r.get(2)?,
                 assignee: r.get(3)?,
+                due: r.get(7)?,
             },
             meeting_id: r.get(4)?,
             meeting_title: r.get(5)?,
@@ -1181,7 +1215,7 @@ mod tests {
         replace_transcript(&mut a, "m1", "deepgram", Some("tr"), &[seg(0, 0, 0, 3000, "Merhaba"), seg(1, 0, 3000, 6000, "Selam")]).unwrap();
         let sp = speakers(&a, "m1").unwrap();
         name_speaker(&a, &sp[0].id, "Numan").unwrap();
-        save_notes(&mut a, "m1", "Bütçe", "kısa", "# Özet", &[NewTask { text: "Rakamlar".into(), assignee: Some("Numan".into()) }]).unwrap();
+        save_notes(&mut a, "m1", "Bütçe", "kısa", "# Özet", &[NewTask { text: "Rakamlar".into(), assignee: Some("Numan".into()), due: None }]).unwrap();
         let task = tasks(&a, "m1").unwrap()[0].id.clone();
         set_task_done(&a, &task, true).unwrap();
         tag_meeting(&a, "m1", "Satış", "blue").unwrap();
@@ -1289,12 +1323,19 @@ mod tests {
             &[NewTask {
                 text: "Rakamları gönder".into(),
                 assignee: Some("ayşe".into()),
+                due: Some("2026-12-19".into()),
             }],
         )
         .unwrap();
         let d = get_meeting(&c, "m1").unwrap().unwrap();
         assert_eq!(d.row.title, "Bütçe toplantısı");
         assert_eq!(d.tasks[0].assignee.as_deref(), Some("Ayşe"));
+        assert_eq!(d.tasks[0].due.as_deref(), Some("2026-12-19"));
+        set_task_due(&c, &d.tasks[0].id, Some("cuma")).unwrap();
+        assert_eq!(tasks(&c, "m1").unwrap()[0].due, None, "only dates are kept");
+        set_task_due(&c, &d.tasks[0].id, Some("2026-12-20")).unwrap();
+        assert_eq!(all_tasks(&c, false).unwrap()[0].task.due.as_deref(), Some("2026-12-20"));
+        assert_eq!(local_date(&c, 0).unwrap().0.len(), 10);
 
         create_meeting(&c, "m2", "online", "y.wav").unwrap();
         replace_transcript(&mut c, "m2", "mock", None, &[seg(0, 0, 0, 1000, "selam")]).unwrap();
@@ -1373,6 +1414,7 @@ mod tests {
             &[NewTask {
                 text: "Numun'a yaz".into(),
                 assignee: None,
+                due: None,
             }],
         )
         .unwrap();
@@ -1454,7 +1496,7 @@ mod tests {
         let mut c = memory();
         create_meeting(&c, "m1", "online", "x.wav").unwrap();
         replace_transcript(&mut c, "m1", "mock", None, &[seg(0, 0, 0, 1000, "selam"), seg(1, 0, 1000, 2000, "merhaba")]).unwrap();
-        save_notes(&mut c, "m1", "Plan", "k", "## Özet\nx", &[NewTask { text: "Yaz".into(), assignee: None }]).unwrap();
+        save_notes(&mut c, "m1", "Plan", "k", "## Özet\nx", &[NewTask { text: "Yaz".into(), assignee: None, due: None }]).unwrap();
         tag_meeting(&c, "m1", "Proje X", "teal").unwrap();
         let n = brain_note(&c, "m1").unwrap();
         assert_eq!(n.participants, vec!["Sen", "Konuşmacı 1"]);
