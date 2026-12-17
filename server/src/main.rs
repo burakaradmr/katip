@@ -101,7 +101,10 @@ type Srv = Arc<Server>;
 
 impl Server {
     pub fn user(&self, id: &str) -> anyhow::Result<Arc<User>> {
-        if let Some(u) = self.users.lock().unwrap().get(id) {
+        // Held while opening: parallel first requests of a new user would each run the
+        // migrations on the same file, and all but one fail ("table already exists").
+        let mut users = self.users.lock().unwrap();
+        if let Some(u) = users.get(id) {
             return Ok(u.clone());
         }
         let dir = self.data.join("users").join(id);
@@ -112,7 +115,8 @@ impl Server {
             settings: Mutex::new(Settings::load(&dir.join("settings.json"))),
             dir,
         });
-        Ok(self.users.lock().unwrap().entry(id.to_string()).or_insert(u).clone())
+        users.insert(id.to_string(), u.clone());
+        Ok(u)
     }
 
     pub fn emit(&self, user: &User, name: &'static str, payload: Value) {
