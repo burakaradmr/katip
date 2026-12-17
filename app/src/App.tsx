@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { getAccount, isTauri, listen } from "@/bridge";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AnimatePresence, motion } from "framer-motion";
@@ -78,8 +78,11 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const isMobile = useIsMobile();
 
+  const seq = useRef(0);
   const refresh = useCallback(() => {
-    api.listMeetings(query, tagFilter).then(setMeetings).catch((e) => setError(String(e)));
+    // Typing fast: a slower answer for an older query must not replace the newer list.
+    const n = ++seq.current;
+    api.listMeetings(query, tagFilter).then((m) => n === seq.current && setMeetings(m)).catch((e) => setError(String(e)));
     api.listTags().then(setTags);
     api.allTasks(false).then((t) => setOpenTasks(t.length));
   }, [query, tagFilter]);
@@ -89,7 +92,11 @@ export default function App() {
     return () => clearTimeout(t);
   }, [refresh]);
 
+  // Listeners stay registered while the search changes; they call the latest refresh.
+  const refreshNow = useRef(refresh);
+  refreshNow.current = refresh;
   useEffect(() => {
+    const refresh = () => refreshNow.current();
     api.recordingState().then(setRecording);
     api.setupStatus().then(setSetup);
     const un = [
@@ -105,7 +112,7 @@ export default function App() {
       }),
     ];
     return () => un.forEach((p) => p.then((f) => f()));
-  }, [refresh]);
+  }, []);
 
   async function start(source: "online" | "in_person") {
     setError(null);
