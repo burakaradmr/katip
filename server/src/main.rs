@@ -701,6 +701,11 @@ mod tests {
         assert_eq!(desk("01a2-desk", wav.clone()).await.unwrap().status(), StatusCode::OK);
         assert_eq!(desk("01a2-desk", wav.clone()).await.unwrap().status(), StatusCode::OK);
         assert_eq!(call(&app, "POST", "/api/rpc/list_meetings", Some(&a), json!({})).await.1.as_array().unwrap().len(), n + 1);
+        // The library export: every meeting, without server file paths; B's export has none of A's.
+        let ex = call(&app, "POST", "/api/rpc/export_library", Some(&a), json!({})).await.1;
+        assert_eq!(ex["meetings"].as_array().unwrap().len(), n + 1);
+        assert!(ex["meetings"][0]["meeting"].get("audio_path").is_none());
+        assert_eq!(call(&app, "POST", "/api/rpc/export_library", Some(&b), json!({})).await.1["meetings"], json!([]));
         assert_eq!(desk("..%2Fx", wav).await.unwrap().status(), StatusCode::BAD_REQUEST);
         // "Sil" on the phone's copy keeps a meeting whose audio did arrive, and drops an empty one.
         assert_eq!(call(&app, "POST", "/api/rpc/discard_recording", Some(&a), json!({ "id": rec })).await.1, json!(false));

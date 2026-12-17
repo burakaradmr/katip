@@ -48,6 +48,7 @@ const DEVICE_COMMANDS = new Set([
   "show_main_window",
   "check_claude_cli",
   "mcp_command",
+  "save_to_downloads",
   "list_vaults",
   "check_vault",
   "add_to_brain",

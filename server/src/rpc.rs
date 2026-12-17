@@ -57,6 +57,19 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
             500,
         )?),
         "get_meeting" => ok(db::get_meeting(&conn, &arg::<String>(a, "id")?)?),
+        // The whole library as JSON for the user to keep: notes, transcripts, speakers, tasks, tags.
+        // Not the audio (too big for one download) and not server file paths.
+        "export_library" => {
+            let mut meetings = Vec::new();
+            for m in db::list_meetings(&conn, None, None, i64::MAX)? {
+                let mut ex = db::export_meeting(&conn, &m.id)?;
+                if let Some(row) = ex["meeting"].as_object_mut() {
+                    row.remove("audio_path");
+                }
+                meetings.push(ex);
+            }
+            ok(json!({ "exported_at": db::now_ms(), "meetings": meetings }))
+        }
         "get_transcript" => ok(db::transcript(&conn, &arg::<String>(a, "id")?)?),
         "get_speaker_clip" => {
             let (path, ch, s, e) = db::clip_info(&conn, &arg::<String>(a, "speakerId")?)?;

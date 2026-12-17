@@ -88,6 +88,19 @@ async fn check_claude_cli() -> CmdResult<String> {
     Ok(v["result"].as_str().unwrap_or_default().to_string())
 }
 
+/// Writes a text file into the user's Downloads folder (the webview holds back repeated
+/// downloads it starts itself). Only a plain file name is accepted. Returns the full path.
+#[tauri::command]
+fn save_to_downloads(app: AppHandle, name: String, contents: String) -> CmdResult<String> {
+    let ok = !name.is_empty() && name.len() <= 120 && !name.starts_with('.') && name.chars().all(|c| c.is_alphanumeric() || " ._-".contains(c));
+    if !ok {
+        return Err("geçersiz dosya adı".into());
+    }
+    let path = app.path().download_dir().map_err(err)?.join(name);
+    std::fs::write(&path, contents).map_err(err)?;
+    Ok(path.display().to_string())
+}
+
 /// The command that adds Katip's MCP server to Claude Code.
 #[tauri::command]
 fn mcp_command(state: State<AppState>) -> CmdResult<String> {
@@ -533,6 +546,7 @@ pub fn run() {
             set_account,
             check_claude_cli,
             mcp_command,
+            save_to_downloads,
             list_microphones,
             start_recording,
             stop_recording,

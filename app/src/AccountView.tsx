@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { LogOutIcon, UserRoundIcon } from "lucide-react";
-import { api as http, defaultServer, getAccount, isTauri, setAccount } from "@/bridge";
+import { DownloadIcon, LogOutIcon, UserRoundIcon } from "lucide-react";
+import { api as http, defaultServer, getAccount, invoke, isTauri, setAccount } from "@/bridge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Field } from "@/components/app-ui";
+import { localDate } from "@/lib/text";
 
 /** Email + password sign-in (or sign-up) against a Katip server. */
 export function LoginForm({ showServer }: { showServer?: boolean }) {
@@ -86,6 +87,7 @@ export function LoginScreen() {
 /** The signed-in account, with sign-out; on the desktop a sign-in form when there is none. */
 export function AccountPanel() {
   const acc = getAccount();
+  const [saved, setSaved] = useState<string | null>(null);
   if (!acc) {
     return isTauri ? (
       <>
@@ -96,12 +98,23 @@ export function AccountPanel() {
       </>
     ) : null;
   }
+  async function downloadLibrary() {
+    const data = await http<unknown>("/api/rpc/export_library", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const name = `katip-${localDate(new Date())}.json`;
+    const text = JSON.stringify(data, null, 1);
+    if (isTauri) return setSaved(await invoke<string>("save_to_downloads", { name, contents: text }));
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+  }
   async function logout() {
     await http("/api/auth/logout", { method: "POST" }).catch(() => {});
     setAccount(null);
   }
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex flex-wrap items-center gap-3">
       <span className="grid size-8 place-items-center rounded-full bg-muted [&>svg]:size-4">
         <UserRoundIcon />
       </span>
@@ -109,9 +122,13 @@ export function AccountPanel() {
         <p className="truncate text-sm font-medium">{acc.email}</p>
         <p className="truncate text-xs text-muted-foreground">{acc.server}</p>
       </div>
+      <Button size="sm" variant="ghost" onClick={() => downloadLibrary().catch(() => {})} title="Özetler, dökümler, konuşmacılar, görevler ve etiketler tek JSON dosyasında (ses hariç)">
+        <DownloadIcon /> Verilerimi indir
+      </Button>
       <Button size="sm" variant="outline" onClick={logout}>
         <LogOutIcon /> Çıkış
       </Button>
+      {saved && <p className="w-full text-xs break-all text-muted-foreground">İndirildi: {saved}</p>}
     </div>
   );
 }
