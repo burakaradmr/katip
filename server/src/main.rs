@@ -91,6 +91,8 @@ pub struct Server {
     pub events: broadcast::Sender<Event>,
     pub queue: mpsc::UnboundedSender<(Arc<User>, String)>,
     pub invite: Option<String>,
+    /// Failed sign-ins per email: (count, first failure). In memory; a restart forgets them.
+    pub login_fails: Mutex<HashMap<String, (u32, std::time::Instant)>>,
     #[cfg(feature = "voice")]
     pub voice: Option<voice::Extractor>,
 }
@@ -181,10 +183,29 @@ async fn register(State(srv): State<Srv>, Json(c): Json<Credentials>) -> Result<
     Ok(Json(json!({ "token": token, "email": c.email.trim() })))
 }
 
+/// After this many wrong passwords for one email, sign-in waits LOCKOUT. Per email, not per
+/// IP: behind the proxy every request comes from the same address.
+const MAX_FAILS: u32 = 5;
+const LOCKOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
 async fn login(State(srv): State<Srv>, Json(c): Json<Credentials>) -> Result<Json<Value>, ApiError> {
-    // shortcut: no rate limit on login; add one (or fail2ban on the proxy log) if this is exposed widely.
+    let key = c.email.trim().to_lowercase();
+    {
+        let mut fails = srv.login_fails.lock().unwrap();
+        fails.retain(|_, (_, at)| at.elapsed() < LOCKOUT);
+        if fails.get(&key).is_some_and(|(n, _)| *n >= MAX_FAILS) {
+            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "çok fazla hatalı deneme; 15 dakika sonra yeniden dene".into()));
+        }
+    }
     let conn = srv.accounts.lock().unwrap();
-    let id = accounts::login(&conn, &c.email, &c.password).map_err(|e| ApiError(StatusCode::UNAUTHORIZED, format!("{e:#}")))?;
+    let id = match accounts::login(&conn, &c.email, &c.password) {
+        Ok(id) => id,
+        Err(e) => {
+            srv.login_fails.lock().unwrap().entry(key).or_insert((0, std::time::Instant::now())).0 += 1;
+            return Err(ApiError(StatusCode::UNAUTHORIZED, format!("{e:#}")));
+        }
+    };
+    srv.login_fails.lock().unwrap().remove(&key);
     let token = accounts::new_session(&conn, &id, "app")?;
     Ok(Json(json!({ "token": token, "email": c.email.trim() })))
 }
@@ -496,6 +517,7 @@ fn new_server(data: PathBuf, invite: Option<String>) -> anyhow::Result<(Srv, mps
         events: broadcast::channel(256).0,
         queue,
         invite,
+        login_fails: Mutex::new(HashMap::new()),
         #[cfg(feature = "voice")]
         voice: match std::env::var("KATIP_VOICE_MODEL") {
             Ok(m) => Some(voice::Extractor::load(&m)?),
@@ -569,6 +591,15 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let a = a["token"].as_str().unwrap().to_string();
         let b = call(&app, "POST", "/api/auth/register", None, reg("b@x.local")).await.1["token"].as_str().unwrap().to_string();
+
+        // Wrong passwords: after five, even the right one waits (per email).
+        let bad = json!({ "email": "B@x.local", "password": "yanlis-sifre" });
+        for _ in 0..5 {
+            assert_eq!(call(&app, "POST", "/api/auth/login", None, bad.clone()).await.0, StatusCode::UNAUTHORIZED);
+        }
+        let good = json!({ "email": "b@x.local", "password": "testtest123" });
+        assert_eq!(call(&app, "POST", "/api/auth/login", None, good).await.0, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(call(&app, "POST", "/api/auth/login", None, json!({ "email": "a@x.local", "password": "testtest123" })).await.0, StatusCode::OK);
 
         // An MCP key works only at /api/mcp; an app session not there.
         let key = call(&app, "POST", "/api/auth/mcp_token", Some(&a), Value::Null).await.1.as_str().unwrap().to_string();
