@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { BrainIcon, CheckIcon, KeyRoundIcon, MicIcon, PlugIcon, SparklesIcon, UserRoundIcon, XIcon } from "lucide-react";
-import { getAccount, isTauri } from "@/bridge";
+import { api as http, getAccount, isTauri } from "@/bridge";
 import { AccountPanel } from "./AccountView";
 import { api, Device, Settings, SetupStatus, Vault } from "@/api";
 import { cn } from "@/lib/utils";
@@ -188,7 +188,7 @@ export function SettingsView(props: { onSaved: () => void }) {
         </p>
       </Section>}
 
-      {isTauri && !remote && <ClaudeMcp />}
+      {(isTauri || remote) && <ClaudeMcp remote={remote} />}
 
       {isTauri && <BrainSettings s={s} update={update} />}
 
@@ -343,17 +343,36 @@ function BrainSettings(props: { s: Settings; update: (p: Partial<Settings>) => v
   );
 }
 
-/** Shows the command that lets Claude Code read this library (meetings, transcripts, tasks) over MCP. */
-function ClaudeMcp() {
+/** Shows the command that lets Claude Code use this library (meetings, transcripts, tasks) over MCP:
+ * the local database on the desktop, the account's library on the server when signed in. */
+function ClaudeMcp({ remote }: { remote: boolean }) {
   const [cmd, setCmd] = useState("");
   const [copied, setCopied] = useState(false);
   useEffect(() => {
-    api.mcpCommand().then(setCmd).catch(() => {});
-  }, []);
+    if (!remote) api.mcpCommand().then(setCmd).catch(() => {});
+  }, [remote]);
+  async function makeRemote() {
+    const token = await http<string>("/api/auth/mcp_token", { method: "POST" });
+    setCmd(`claude mcp add --transport http katip ${getAccount()!.server}/api/mcp --header "Authorization: Bearer ${token}"`);
+  }
   return (
-    <Section icon={<PlugIcon />} title="Claude'a bağla (MCP)" description="Claude Code toplantılarını, dökümleri ve görevleri buradan okur. Komutu bir terminalde bir kez çalıştır." delay={0.12}>
-      <code className="block rounded-lg border bg-muted/50 p-2 font-mono text-xs break-all select-all">{cmd}</code>
-      <div>
+    <Section
+      icon={<PlugIcon />}
+      title="Claude'a bağla (MCP)"
+      description="Claude Code toplantılarını, dökümleri ve görevleri okur; görev ekleyip tamamlayabilir. Komutu bir terminalde bir kez çalıştır."
+      delay={0.12}
+    >
+      {remote && !cmd ? (
+        <div>
+          <Button size="sm" variant="outline" onClick={() => makeRemote().catch(() => {})}>
+            Komutu oluştur
+          </Button>
+          <p className="mt-2 text-xs text-muted-foreground">Komut hesabına erişen bir anahtar içerir; kimseyle paylaşma.</p>
+        </div>
+      ) : (
+        <code className="block rounded-lg border bg-muted/50 p-2 font-mono text-xs break-all select-all">{cmd}</code>
+      )}
+      <div hidden={!cmd}>
         <Button
           size="sm"
           variant="outline"

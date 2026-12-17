@@ -1,5 +1,6 @@
-//! `katip --mcp <katip.db>`: a read-only MCP server over stdio, so Claude Desktop/Code can
-//! search meetings, read summaries, transcripts and tasks from the local library.
+//! `katip --mcp <katip.db>`: an MCP server over stdio, so Claude Desktop/Code can search
+//! meetings, read summaries, transcripts and tasks, and add or tick off tasks. The Katip
+//! server answers the same messages over HTTP (`/api/mcp`) for a signed-in library.
 use crate::db;
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -50,6 +51,12 @@ fn tools() -> Value {
         { "name": "get_transcript", "description": "A meeting's full transcript, one line per segment: [mm:ss] Speaker: text", "inputSchema": id },
         { "name": "list_tasks", "description": "Tasks from all meetings with their meeting title.",
           "inputSchema": { "type": "object", "properties": { "include_done": { "type": "boolean", "default": false } } } },
+        { "name": "add_task", "description": "Add a task to a meeting. Returns the new task id.",
+          "inputSchema": { "type": "object", "properties": {
+              "meeting_id": { "type": "string" }, "text": { "type": "string" } }, "required": ["meeting_id", "text"] } },
+        { "name": "set_task_done", "description": "Mark a task done (or not done again).",
+          "inputSchema": { "type": "object", "properties": {
+              "id": { "type": "string", "description": "Task id from list_tasks or get_meeting" }, "done": { "type": "boolean", "default": true } }, "required": ["id"] } },
     ])
 }
 
@@ -64,6 +71,15 @@ fn call(conn: &Connection, name: &str, a: &Value) -> anyhow::Result<String> {
             .collect::<Vec<_>>()
             .join("\n"),
         "list_tasks" => serde_json::to_string(&db::all_tasks(conn, a["include_done"].as_bool().unwrap_or(false))?)?,
+        "add_task" => {
+            let m = a["meeting_id"].as_str().ok_or_else(|| anyhow::anyhow!("meeting_id required"))?;
+            anyhow::ensure!(db::get_meeting(conn, m)?.is_some(), "no such meeting");
+            db::add_task(conn, m, a["text"].as_str().unwrap_or_default())?
+        }
+        "set_task_done" => {
+            db::set_task_done(conn, id()?, a["done"].as_bool().unwrap_or(true))?;
+            "ok".into()
+        }
         _ => anyhow::bail!("unknown tool {name}"),
     })
 }
@@ -80,7 +96,13 @@ mod tests {
         let req = |method: &str, params: Value| handle(&conn, &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })).unwrap();
 
         assert_eq!(req("initialize", json!({ "protocolVersion": "2025-06-18" }))["result"]["serverInfo"]["name"], "katip");
-        assert_eq!(req("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 4);
+        assert_eq!(req("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 6);
+        let call = |name: &str, args: Value| req("tools/call", json!({ "name": name, "arguments": args }))["result"].clone();
+        let task = call("add_task", json!({ "meeting_id": "m1", "text": "Teklifi gönder" }))["content"][0]["text"].as_str().unwrap().to_string();
+        assert_eq!(call("add_task", json!({ "meeting_id": "nope", "text": "x" }))["isError"], true);
+        assert_eq!(call("set_task_done", json!({ "id": task })), json!({ "content": [{ "type": "text", "text": "ok" }] }));
+        assert_eq!(call("set_task_done", json!({ "id": "nope" }))["isError"], true);
+        assert!(call("list_tasks", json!({}))["content"][0]["text"].as_str().unwrap() == "[]", "done tasks are hidden");
         let r = req("tools/call", json!({ "name": "search_meetings", "arguments": {} }));
         assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("m1"));
         let r = req("tools/call", json!({ "name": "get_meeting", "arguments": { "id": "nope" } }));

@@ -546,10 +546,11 @@ pub fn save_notes(
 }
 
 pub fn set_task_done(conn: &Connection, id: &str, done: bool) -> Result<()> {
-    conn.execute(
+    let n = conn.execute(
         "UPDATE tasks SET done = ?2, updated_at = ?3 WHERE id = ?1",
         params![id, done, now_ms()],
     )?;
+    anyhow::ensure!(n == 1, "görev bulunamadı");
     Ok(())
 }
 

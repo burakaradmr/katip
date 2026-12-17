@@ -11,6 +11,8 @@ mod brain;
 mod db;
 #[path = "../../app/src-tauri/src/llm.rs"]
 mod llm;
+#[path = "../../app/src-tauri/src/mcp.rs"]
+mod mcp;
 #[path = "../../app/src-tauri/src/settings.rs"]
 mod settings;
 #[path = "../../app/src-tauri/src/stages.rs"]
@@ -196,6 +198,26 @@ async fn logout(State(srv): State<Srv>, headers: HeaderMap, Query(q): Query<Hash
         accounts::logout(&srv.accounts.lock().unwrap(), t)?;
     }
     Ok(Json(json!(null)))
+}
+
+/// A token for Claude's MCP connection: its own session, so signing out of the app does not cut it.
+async fn mcp_token(State(srv): State<Srv>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>, ApiError> {
+    let user = auth(&srv, &headers, &q)?;
+    Ok(Json(json!(accounts::new_session(&srv.accounts.lock().unwrap(), &user.id)?)))
+}
+
+/// MCP over Streamable HTTP: one JSON-RPC message per POST, answered with plain JSON.
+async fn mcp_http(State(srv): State<Srv>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>, Json(msg): Json<Value>) -> Result<Response, ApiError> {
+    let user = auth(&srv, &headers, &q)?;
+    user.db.clear_poison();
+    let reply = mcp::handle(&user.db.lock().unwrap(), &msg);
+    if matches!(msg["params"]["name"].as_str(), Some("add_task" | "set_task_done")) {
+        srv.emit(&user, "meeting:status", Value::Null);
+    }
+    Ok(match reply {
+        Some(r) => Json(r).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    })
 }
 
 async fn rpc_handler(
@@ -423,6 +445,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/me", get(me))
+        .route("/api/auth/mcp_token", post(mcp_token))
+        .route("/api/mcp", post(mcp_http))
         .route("/api/rpc/{cmd}", post(rpc_handler))
         .route("/api/upload", post(upload).layer(DefaultBodyLimit::disable()))
         .route("/api/import_audio", post(import_audio).layer(DefaultBodyLimit::disable()))
