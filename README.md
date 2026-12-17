@@ -41,7 +41,8 @@ Bunlara ek olarak:
 - **Kim ne kadar konuştu:** Konuşmacı başına konuşma payı. Toplantıda adıyla hitap edilen kişi için ad önerisi.
 - **Son tarihler ve hatırlatma:** "Cuma", "haftaya salı" gibi söylenen tarihler göreve yazılır; günü gelen ve geciken görevler için masaüstü bildirimi.
 - **Dışa aktar, paylaş:** Toplantıyı Markdown olarak al; hesapla kullanırken özet ve görevler için salt okunur bağlantı paylaş (transkript ve ses paylaşılmaz, bağlantı her an kapatılabilir).
-- **Komut paleti:** `Ctrl+K` (macOS'ta `⌘K`) ile toplantı ara, kayıt başlat, sayfalara git.
+- **Komut paleti:** `Ctrl+K` (macOS'ta `⌘K`) ile toplantı ara, kayıt başlat, sayfalara git, "Bu haftayı özetle". Aramadan açılan toplantı transkriptte bulunan yere atlar.
+- **Kişiler:** İsim verdiğin herkes; kiminle kaç toplantı yaptın, en son ne zaman, açık görevleri. Bir kişiye tıklayıp onun hakkında soru sorabilirsin.
 - **Claude'a bağla (MCP):** Claude Code toplantılarını, dökümleri ve görevleri okur; görev ekleyip tamamlayabilir. Ayarlar'daki komutu bir kez çalıştırman yeter; hesapla kullanırken anahtarlar Ayarlar'dan iptal edilebilir.
 
 ## İndir
