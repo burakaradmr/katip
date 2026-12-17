@@ -1139,7 +1139,20 @@ pub fn meeting_context(conn: &Connection, id: &str) -> Result<String> {
 /// lines matching any word of the question.
 /// shortcut: keyword retrieval only; add embeddings if answers miss paraphrased content.
 pub fn library_context(conn: &Connection, question: &str, max_meetings: i64) -> Result<String> {
-    let mut out = String::from("<meetings>\n");
+    // Today and the open tasks, so "this week" and "what is still open" have an answer.
+    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    let (today, wd) = local_date(conn, now_ms())?;
+    let mut out = format!("<today>{today}, {}</today>\n<open_tasks>\n", DAYS[wd.rem_euclid(7) as usize]);
+    for t in all_tasks(conn, false)?.iter().take(200) {
+        out.push_str(&format!(
+            "- {}{}{} (meeting: \"{}\")\n",
+            t.task.text,
+            t.task.assignee.as_deref().map(|a| format!(" — {a}")).unwrap_or_default(),
+            t.task.due.as_deref().map(|d| format!(" — due {d}")).unwrap_or_default(),
+            t.meeting_title.as_deref().unwrap_or("")
+        ));
+    }
+    out.push_str("</open_tasks>\n<meetings>\n");
     let mut st = conn.prepare(
         "SELECT id, title, started_at, COALESCE(summary_md, short_summary, '') FROM meetings
          WHERE status = 'ready' ORDER BY started_at DESC LIMIT ?1",
@@ -1371,10 +1384,12 @@ mod tests {
             )],
         )
         .unwrap();
-        save_notes(&mut c, "m1", "Teklif", "k", "## Özet\nTeklif", &[]).unwrap();
+        save_notes(&mut c, "m1", "Teklif", "k", "## Özet\nTeklif", &[NewTask { text: "Teklifi gönder".into(), assignee: None, due: Some("2026-12-18".into()) }]).unwrap();
         set_status(&c, "m1", "ready", None).unwrap();
         let ctx = library_context(&c, "Teklif ne zaman gidiyor?", 10).unwrap();
         assert!(ctx.contains("title=\"Teklif\""));
+        assert!(ctx.starts_with("<today>"));
+        assert!(ctx.contains("- Teklifi gönder — due 2026-12-18 (meeting: \"Teklif\")"));
         assert!(ctx.contains("[01:01] Fiyat teklifini"));
         assert!(
             meeting_context(&c, "m1")
