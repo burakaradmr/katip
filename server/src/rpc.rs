@@ -95,6 +95,10 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
         "import_meeting" => {
             let mut conn = conn;
             let ex: Value = arg(a, "meeting")?;
+            // Keeps its id: a share left from an earlier copy must not come back.
+            if let Some(id) = ex["meeting"]["id"].as_str() {
+                crate::accounts::set_shared(&srv.accounts.lock().unwrap(), &user.id, id, false)?;
+            }
             let added = db::import_meeting(&mut conn, &ex, &user.dir.join("audio"))?.is_some();
             drop(conn);
             if added {

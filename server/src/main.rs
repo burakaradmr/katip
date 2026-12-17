@@ -277,9 +277,16 @@ async fn upload(
     // `id`: a meeting started with start_recording; otherwise a new one.
     let existing = q.get("id").cloned();
     if let Some(id) = &existing {
-        let status = db::get_meeting(&user.db.lock().unwrap(), id)?.map(|m| m.row.status);
-        if status.as_deref() != Some("recording") {
-            return Err(anyhow::anyhow!("bu toplantıya ses yüklenemez").into());
+        let (status, audio) = {
+            let conn = user.db.lock().unwrap();
+            (db::get_meeting(&conn, id)?.map(|m| m.row.status), db::audio_path(&conn, id).ok().flatten().filter(|p| !p.is_empty()))
+        };
+        match (status.as_deref(), audio) {
+            // Waiting for its audio; 'failed' too, as an abandoned recording is marked after a day.
+            (Some("recording" | "failed"), None) => {}
+            // Already here: a retry after the reply was lost.
+            (Some(_), Some(_)) => return Ok(Json(json!(id))),
+            _ => return Err(anyhow::anyhow!("bu toplantıya ses yüklenemez").into()),
         }
     }
     let id = existing.clone().unwrap_or_else(db::new_id);
@@ -461,6 +468,11 @@ fn resume(srv: &Server) -> anyhow::Result<()> {
     let Ok(dirs) = std::fs::read_dir(srv.data.join("users")) else { return Ok(()) };
     for d in dirs.flatten() {
         let user = srv.user(&d.file_name().to_string_lossy())?;
+        // A browser recording whose audio never came within a day: failed, not "recording" forever.
+        user.db.lock().unwrap().execute(
+            "UPDATE meetings SET status = 'failed', error = 'Ses yüklenmedi' WHERE status = 'recording' AND coalesce(audio_path, '') = '' AND started_at < ?1",
+            [db::now_ms() - 24 * 3600 * 1000],
+        ).map_err(anyhow::Error::from)?;
         let list = db::unfinished(&user.db.lock().unwrap())?;
         // 'recording' here is a browser recording still waiting for its upload, which
         // queues it itself; queued now it would fail for want of audio and refuse the upload.
@@ -570,6 +582,32 @@ mod tests {
 
         // Uploads take only audio formats.
         assert_eq!(call(&app, "POST", "/api/upload?ext=m3u8", Some(&a), Value::Null).await.0, StatusCode::BAD_REQUEST);
+
+        // A browser recording uploads its WAV; a retry after a lost reply succeeds too; the
+        // audio then streams with Range requests.
+        let rec = call(&app, "POST", "/api/rpc/start_recording", Some(&a), json!({})).await.1.as_str().unwrap().to_string();
+        // One second of silence: 16 kHz mono 16-bit PCM with the plain 44-byte header.
+        let mut wav = Vec::new();
+        wav.extend(b"RIFF");
+        wav.extend((36 + 32000u32).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend([1u16, 1].iter().flat_map(|v| v.to_le_bytes()));
+        wav.extend([16000u32, 32000].iter().flat_map(|v| v.to_le_bytes()));
+        wav.extend([2u16, 16].iter().flat_map(|v| v.to_le_bytes()));
+        wav.extend(b"data");
+        wav.extend(32000u32.to_le_bytes());
+        wav.resize(44 + 32000, 0);
+        let up = |wav: Vec<u8>| {
+            let req = axum::http::Request::post(format!("/api/upload?id={rec}&ext=wav")).header("authorization", format!("Bearer {a}")).body(Body::from(wav)).unwrap();
+            app.clone().oneshot(req)
+        };
+        assert_eq!(up(wav.clone()).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(up(wav).await.unwrap().status(), StatusCode::OK, "a retried upload is not an error");
+        let req = axum::http::Request::get(format!("/api/audio/{rec}?token={a}")).header("range", "bytes=0-43").body(Body::empty()).unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(&axum::body::to_bytes(res.into_body(), 100).await.unwrap()[..4], b"RIFF");
 
         // A meeting of A: B cannot reach its audio; a deleted meeting's share link is gone.
         let id = call(&app, "POST", "/api/rpc/start_recording", Some(&a), json!({})).await.1.as_str().unwrap().to_string();
