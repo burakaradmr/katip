@@ -71,6 +71,8 @@ export async function api<T>(path: string, init: RequestInit & { server?: string
 
 // Desktop recordings live in the local library until uploaded; their screens read it there.
 const localIds = new Set<string>();
+// Once uploaded it lives on the server (under the same id), so read it there.
+if (isTauri) tauriListen<{ from: string }>("meeting:uploaded", (e) => localIds.delete(e.payload.from));
 let recovering: Promise<void> | null = null;
 
 export async function invoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
