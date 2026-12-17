@@ -84,6 +84,10 @@ async fn notify_when_ready(app: AppHandle, server: String, token: String, id: St
     let client = reqwest::Client::new();
     for _ in 0..360 {
         tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        // Signed out or into another account: not ours to report any more.
+        if crate::secrets::get("session").as_deref() != Some(token.as_str()) {
+            return;
+        }
         let m = async {
             let r = client.post(format!("{server}/api/rpc/get_meeting")).bearer_auth(&token).json(&serde_json::json!({ "id": id }));
             r.timeout(std::time::Duration::from_secs(20)).send().await?.error_for_status()?.json::<serde_json::Value>().await

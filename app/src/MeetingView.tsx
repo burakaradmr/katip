@@ -341,6 +341,7 @@ function Transcript(props: { meetingId: string; segments: Segment[] }) {
     let stale = false; // switching meetings fast must not attach the previous one's audio
     setSrc(null);
     setFailed(false);
+    retried.current = false;
     setPlaying(false);
     setDur(0);
     setAt(-1);
@@ -353,18 +354,23 @@ function Transcript(props: { meetingId: string; segments: Segment[] }) {
     };
   }, [props.meetingId]);
   const player = !!src && !failed;
-  const mixed = useRef(false);
+  // The element routed through Web Audio and its context: a new element (another meeting)
+  // gets its own, and the old context is closed.
+  const mixed = useRef<{ el: HTMLAudioElement; ctx: AudioContext } | null>(null);
+  useEffect(() => () => void mixed.current?.ctx.close(), []);
+  const retried = useRef(false);
   // Desktop recordings of online meetings are stereo, you on the left and the others on the
   // right: mixed to mono they sound like one room. (Not in the browser: its recordings are
   // mono, and iOS stops Web Audio playback when the screen locks.)
   const play = () => {
     const a = audio.current;
     if (!a) return;
-    if (isTauri && !mixed.current) {
-      mixed.current = true;
+    if (isTauri && mixed.current?.el !== a) {
+      mixed.current?.ctx.close();
       const ctx = new AudioContext();
-      const mono = new GainNode(ctx, { gain: 1.6, channelCount: 1, channelCountMode: "explicit", channelInterpretation: "speakers" });
+      const mono = new GainNode(ctx, { channelCount: 1, channelCountMode: "explicit", channelInterpretation: "speakers" });
       ctx.createMediaElementSource(a).connect(mono).connect(ctx.destination);
+      mixed.current = { el: a, ctx };
     }
     a.play().catch(() => {});
   };
@@ -405,7 +411,12 @@ function Transcript(props: { meetingId: string; segments: Segment[] }) {
             onTimeUpdate={(e) => setAt(e.currentTarget.currentTime * 1000)}
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
-            onError={() => setFailed(true)}
+            onError={() => {
+              // An expired audio key (12 h): one more try with a fresh one.
+              if (retried.current) return setFailed(true);
+              retried.current = true;
+              audioUrl(props.meetingId, true).then((u) => (u && u !== src ? setSrc(u) : setFailed(true)), () => setFailed(true));
+            }}
           />
           <Button
             size="icon-sm"

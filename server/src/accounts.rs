@@ -118,7 +118,13 @@ pub fn revoke_mcp(conn: &Connection, user_id: &str) -> Result<usize> {
     Ok(conn.execute("DELETE FROM sessions WHERE user_id = ?1 AND kind = 'mcp'", [user_id])?)
 }
 
+/// Ends the session and the user's audio keys (an audio URL left in a shared browser's
+/// history stops working; other devices fetch a new key on their next 401).
 pub fn logout(conn: &Connection, token: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM sessions WHERE kind = 'media' AND user_id = (SELECT user_id FROM sessions WHERE token_hash = ?1)",
+        [token_hash(token)],
+    )?;
     conn.execute("DELETE FROM sessions WHERE token_hash = ?1", [token_hash(token)])?;
     Ok(())
 }

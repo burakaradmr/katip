@@ -104,9 +104,9 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
     }
     if (cmd === "stop_recording") return webrec.stop() as Promise<T>;
     if (cmd === "discard_recording") {
-      // The meeting has no audio and never will: remove it too.
+      // The server removes the meeting only if its audio never arrived.
       const id = await webrec.discard();
-      if (id) await rpc("delete_meeting", { id }).catch(() => {});
+      if (id) await rpc("discard_recording", { id }).catch(() => {});
       return undefined as T;
     }
   }
@@ -116,11 +116,11 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
 let media: { key: string; at: number; of: string } | null = null;
 
 /** Where an <audio> element can play a meeting's recording from (with seeking), or null. */
-export async function audioUrl(id: string): Promise<string | null> {
+export async function audioUrl(id: string, freshKey = false): Promise<string | null> {
   const acc = getAccount();
   if (acc && !(isTauri && localIds.has(id))) {
     // A short-lived audio-only key, not the session token: URLs end up in logs.
-    if (!media || media.of !== acc.token || Date.now() - media.at > 6 * 3600 * 1000) {
+    if (freshKey || !media || media.of !== acc.token || Date.now() - media.at > 6 * 3600 * 1000) {
       media = { key: await rpc<string>("media_key", {}), at: Date.now(), of: acc.token };
     }
     return `${acc.server}/api/audio/${encodeURIComponent(id)}?token=${encodeURIComponent(media.key)}`;

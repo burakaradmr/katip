@@ -607,6 +607,11 @@ mod tests {
         };
         assert_eq!(up(wav.clone()).await.unwrap().status(), StatusCode::OK);
         assert_eq!(up(wav).await.unwrap().status(), StatusCode::OK, "a retried upload is not an error");
+        // "Sil" on the phone's copy keeps a meeting whose audio did arrive, and drops an empty one.
+        assert_eq!(call(&app, "POST", "/api/rpc/discard_recording", Some(&a), json!({ "id": rec })).await.1, json!(false));
+        let empty = call(&app, "POST", "/api/rpc/start_recording", Some(&a), json!({})).await.1.as_str().unwrap().to_string();
+        assert_eq!(call(&app, "POST", "/api/rpc/discard_recording", Some(&a), json!({ "id": empty })).await.1, json!(true));
+        assert_eq!(call(&app, "POST", "/api/rpc/get_meeting", Some(&a), json!({ "id": empty })).await.1, Value::Null);
         let ma = call(&app, "POST", "/api/rpc/media_key", Some(&a), json!({})).await.1.as_str().unwrap().to_string();
         let req = axum::http::Request::get(format!("/api/audio/{rec}?token={ma}")).header("range", "bytes=0-43").body(Body::empty()).unwrap();
         let res = app.clone().oneshot(req).await.unwrap();

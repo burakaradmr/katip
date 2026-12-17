@@ -95,11 +95,11 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
         "import_meeting" => {
             let mut conn = conn;
             let ex: Value = arg(a, "meeting")?;
+            let added = db::import_meeting(&mut conn, &ex, &user.dir.join("audio"))?.is_some();
             // Keeps its id: a share left from an earlier copy must not come back.
-            if let Some(id) = ex["meeting"]["id"].as_str() {
+            if let (true, Some(id)) = (added, ex["meeting"]["id"].as_str()) {
                 crate::accounts::set_shared(&srv.accounts.lock().unwrap(), &user.id, id, false)?;
             }
-            let added = db::import_meeting(&mut conn, &ex, &user.dir.join("audio"))?.is_some();
             drop(conn);
             if added {
                 srv.emit(user, "meeting:status", ex["meeting"]["id"].clone());
@@ -165,6 +165,16 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
                 }
             }
             ok(())
+        }
+        // "Sil" on a phone's unsent recording: the meeting goes only if its audio never arrived
+        // (an upload whose reply was lost did arrive, and that meeting stays).
+        "discard_recording" => {
+            let id = arg::<String>(a, "id")?;
+            let audio = db::audio_path(&conn, &id).ok().flatten().filter(|p| !p.is_empty());
+            if audio.is_none() {
+                db::delete_meeting(&conn, &id)?;
+            }
+            ok(audio.is_none())
         }
         // A browser recording: the meeting exists (for live notes) before its audio is uploaded.
         "start_recording" => {

@@ -380,8 +380,6 @@ export default function App() {
   );
 }
 
-/** `waiting`: the recording has stopped and only its upload is left (it failed, or the page was
- * reloaded mid-recording): no clock, "Yükle" retries, "Sil" drops it. */
 /** On a phone the sidebar is a sheet over the page: going somewhere closes it. */
 function CloseSheetOn({ view }: { view: View }) {
   const { setOpenMobile } = useSidebar();
@@ -389,6 +387,8 @@ function CloseSheetOn({ view }: { view: View }) {
   return null;
 }
 
+/** `waiting`: the recording has stopped and only its upload is left (it failed, or the page was
+ * reloaded mid-recording): no clock, "Yükle" retries, "Sil" drops it. */
 function RecordingCard(props: { elapsedStart: number; waiting?: boolean; onOpen: () => void; onStopped: (id: string) => void }) {
   const [elapsed, setElapsed] = useState(props.elapsedStart);
   const [levels, setLevels] = useState({ mic: 0, system: 0 });
