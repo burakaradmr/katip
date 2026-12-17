@@ -36,7 +36,8 @@ RUN mv /usr/local/lib/katip/katip-server /usr/local/bin/ && echo /usr/local/lib/
 # Speaker embedding model (WeSpeaker ResNet34, VoxCeleb) for voice fingerprints.
 ADD https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx /srv/models/voice.onnx
 COPY --from=web /src/app/dist /srv/web
-ENV KATIP_DATA=/data KATIP_WEB=/srv/web KATIP_ADDR=0.0.0.0:8080 KATIP_VOICE_MODEL=/srv/models/voice.onnx
+# TZ: the meetings' local date ("yarın", "cuma" deadlines, "today" in chat). Override per server.
+ENV KATIP_DATA=/data KATIP_WEB=/srv/web KATIP_ADDR=0.0.0.0:8080 KATIP_VOICE_MODEL=/srv/models/voice.onnx TZ=Europe/Istanbul
 VOLUME /data
 EXPOSE 8080
 CMD ["katip-server"]

@@ -113,7 +113,7 @@ katip.ornek.com {
 |---|---|
 | `KATIP_INVITE` | Kayıt için gereken davet kodu. Boşsa yalnızca ilk hesap açılabilir. |
 | `DEEPGRAM_API_KEY`, `ANTHROPIC_API_KEY` | Kendi anahtarını girmemiş kullanıcılar için varsayılan anahtarlar. |
-| `TZ` | Toplantı tarihlerinin saat dilimi: "yarın", "cuma" gibi son tarihler ve sohbetteki "bugün" buna göre hesaplanır. Boşsa UTC. |
+| `TZ` | Toplantı tarihlerinin saat dilimi: "yarın", "cuma" gibi son tarihler ve sohbetteki "bugün" buna göre hesaplanır. İmajda varsayılanı `Europe/Istanbul`. |
 | `KATIP_DATA` | Veri klasörü (varsayılan `/data`): hesaplar, her kullanıcının veritabanı ve kayıtları. |
 
 Yedek almak için `data/` klasörünü kopyalaman yeterli.
