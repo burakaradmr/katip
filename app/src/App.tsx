@@ -385,6 +385,7 @@ function RecordingCard(props: { elapsedStart: number; waiting?: boolean; onOpen:
   const [levels, setLevels] = useState({ mic: 0, system: 0 });
   const [busy, setBusy] = useState(false);
   const [armed, setArmed] = useState(false);
+  const [armedDiscard, setArmedDiscard] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mics, setMics] = useState<Device[]>([]);
 
@@ -433,8 +434,22 @@ function RecordingCard(props: { elapsedStart: number; waiting?: boolean; onOpen:
           {formatClock(elapsed)}
         </button>
         {props.waiting && (
-          <Button size="sm" variant="ghost" className="ml-auto text-muted-foreground" disabled={busy} onClick={() => api.discardRecording()}>
-            Sil
+          <Button
+            size="sm"
+            variant="ghost"
+            className={cn("ml-auto", armedDiscard ? "text-destructive" : "text-muted-foreground")}
+            disabled={busy}
+            onClick={() => {
+              // The only copy: a second tap, like Stop on short recordings.
+              if (!armedDiscard) {
+                setArmedDiscard(true);
+                setTimeout(() => setArmedDiscard(false), 4000);
+                return;
+              }
+              api.discardRecording();
+            }}
+          >
+            {armedDiscard ? "Silinsin mi?" : "Sil"}
           </Button>
         )}
         <Button size="sm" variant={props.waiting ? "default" : "destructive"} className={props.waiting ? "" : "ml-auto"} disabled={busy} onClick={stop}>

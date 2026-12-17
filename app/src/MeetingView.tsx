@@ -338,9 +338,19 @@ function Transcript(props: { meetingId: string; segments: Segment[] }) {
   const [dur, setDur] = useState(0);
   const [rate, setRate] = useState(1);
   useEffect(() => {
+    let stale = false; // switching meetings fast must not attach the previous one's audio
+    setSrc(null);
     setFailed(false);
+    setPlaying(false);
+    setDur(0);
     setAt(-1);
-    audioUrl(props.meetingId).then(setSrc, () => setSrc(null));
+    audioUrl(props.meetingId).then(
+      (u) => !stale && setSrc(u),
+      () => !stale && setSrc(null),
+    );
+    return () => {
+      stale = true;
+    };
   }, [props.meetingId]);
   const player = !!src && !failed;
   const mixed = useRef(false);

@@ -34,10 +34,22 @@ function store(name: "meta" | "chunks", mode: IDBTransactionMode = "readonly") {
       r.result.createObjectStore("meta", { keyPath: "id" });
       r.result.createObjectStore("chunks", { autoIncrement: true });
     };
-    r.onsuccess = () => res(r.result);
+    r.onsuccess = () => {
+      r.result.onclose = () => (dbp = null); // iOS can drop the connection in the background
+      res(r.result);
+    };
     r.onerror = () => rej(r.error);
   });
-  return dbp.then((d) => d.transaction(name, mode).objectStore(name));
+  return dbp
+    .then((d) => d.transaction(name, mode).objectStore(name))
+    .catch((e) => {
+      dbp = null;
+      throw e;
+    });
+}
+/** IndexedDB that never answers (seen on some iOS builds) must not hold up recording. */
+function within<T>(p: Promise<T>, ms = 2000) {
+  return Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error("IndexedDB yanıt vermedi")), ms))]);
 }
 function done<T>(r: IDBRequest<T>) {
   return new Promise<T>((res, rej) => {
@@ -45,16 +57,17 @@ function done<T>(r: IDBRequest<T>) {
     r.onerror = () => rej(r.error);
   });
 }
-const keep = (p: Promise<unknown>) => p.catch(() => {}); // the copy is a safety net, never a reason to fail
+const keep = (p: Promise<unknown>) => within(p).catch(() => {}); // the copy is a safety net, never a reason to fail
+const leftover = () => within(store("meta").then((s) => done(s.getAll()))) as Promise<{ id: string; mime: string; started: number }[]>;
 const forget = () => Promise.all([store("meta", "readwrite").then((s) => done(s.clear())), store("chunks", "readwrite").then((s) => done(s.clear()))]);
 
 /** A recording left in IndexedDB by an earlier page becomes the pending upload. */
 export async function recover() {
   if (rec || pending || typeof indexedDB === "undefined") return;
   try {
-    const [meta] = (await store("meta").then((s) => done(s.getAll()))) as { id: string; mime: string; started: number }[];
+    const [meta] = await leftover();
     if (!meta) return;
-    const chunks = (await store("chunks").then((s) => done(s.getAll()))) as { at: number; blob: Blob }[];
+    const chunks = (await within(store("chunks").then((s) => done(s.getAll())), 10_000)) as { at: number; blob: Blob }[];
     const last = chunks.length ? chunks[chunks.length - 1].at : meta.started;
     // Still being written by another tab (a chunk a second): look again later.
     if (Date.now() - last < 10_000) return void setTimeout(recover, 10_000);
@@ -68,16 +81,24 @@ export async function recover() {
   }
 }
 
-/** Drops a recording that cannot be uploaded (its meeting was deleted, say). */
+/** Drops the recording waiting for upload; returns its meeting id. */
 export async function discard() {
+  const id = pending?.id ?? null;
   pending = null;
   await keep(forget());
   window.removeEventListener("beforeunload", warn);
   emit("recording:changed");
+  return id;
 }
 
 export async function start(id: string) {
   if (rec || pending) throw "önce süren kaydı bitir";
+  // A copy not yet offered for upload (recover waits for the last chunk to settle) or another
+  // tab's recording: starting would overwrite it.
+  if ((await leftover().catch(() => [])).length) {
+    recover();
+    throw "Bu cihazda yüklenmemiş bir kayıt var; birkaç saniye içinde kenar çubuğunda çıkar. Önce onu yükle ya da sil.";
+  }
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
   });

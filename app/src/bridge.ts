@@ -103,7 +103,12 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       return id as T;
     }
     if (cmd === "stop_recording") return webrec.stop() as Promise<T>;
-    if (cmd === "discard_recording") return webrec.discard() as Promise<T>;
+    if (cmd === "discard_recording") {
+      // The meeting has no audio and never will: remove it too.
+      const id = await webrec.discard();
+      if (id) await rpc("delete_meeting", { id }).catch(() => {});
+      return undefined as T;
+    }
   }
   return rpc<T>(cmd, args);
 }
