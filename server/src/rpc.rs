@@ -138,6 +138,7 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
             ok(())
         }
         // A read-only link to the meeting's notes (not its transcript or audio).
+        "media_key" => ok(crate::accounts::media_key(&srv.accounts.lock().unwrap(), &user.id)?),
         "revoke_mcp" => ok(crate::accounts::revoke_mcp(&srv.accounts.lock().unwrap(), &user.id)?),
         "get_share" => ok(crate::accounts::share_token(&srv.accounts.lock().unwrap(), &user.id, &arg::<String>(a, "id")?)?),
         "share_meeting" => {

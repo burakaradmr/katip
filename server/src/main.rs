@@ -142,9 +142,9 @@ fn unauthorized() -> ApiError {
     ApiError(StatusCode::UNAUTHORIZED, "oturum geçersiz, yeniden giriş yap".into())
 }
 
-/// Bearer token from the header. Only /api/events and /api/audio also take `?token=`
-/// (EventSource and <audio> cannot set headers): elsewhere a token in the URL would end up
-/// in proxy logs.
+/// Bearer token from the header. Only /api/events takes the app token as `?token=`
+/// (EventSource cannot set headers), and /api/audio a short-lived media key: elsewhere a
+/// token in the URL would end up in proxy logs.
 fn token(headers: &HeaderMap) -> Option<&str> {
     headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
 }
@@ -398,7 +398,10 @@ async fn audio(
     Query(q): Query<HashMap<String, String>>,
     req: axum::extract::Request,
 ) -> Result<Response, ApiError> {
-    let user = session(&srv, token(&headers).or(q.get("token").map(String::as_str)), "app")?;
+    let user = match q.get("token") {
+        Some(t) => session(&srv, Some(t), "media")?,
+        None => auth(&srv, &headers)?,
+    };
     let path = db::audio_path(&user.db.lock().unwrap(), &id).ok().flatten().map(PathBuf::from);
     // Only files in the user's own folder (paths are written by this server, but still).
     let path = path.filter(|p| p.starts_with(&user.dir) && p.is_file()).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "kayıt yok".into()))?;
@@ -604,14 +607,21 @@ mod tests {
         };
         assert_eq!(up(wav.clone()).await.unwrap().status(), StatusCode::OK);
         assert_eq!(up(wav).await.unwrap().status(), StatusCode::OK, "a retried upload is not an error");
-        let req = axum::http::Request::get(format!("/api/audio/{rec}?token={a}")).header("range", "bytes=0-43").body(Body::empty()).unwrap();
+        let ma = call(&app, "POST", "/api/rpc/media_key", Some(&a), json!({})).await.1.as_str().unwrap().to_string();
+        let req = axum::http::Request::get(format!("/api/audio/{rec}?token={ma}")).header("range", "bytes=0-43").body(Body::empty()).unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(&axum::body::to_bytes(res.into_body(), 100).await.unwrap()[..4], b"RIFF");
 
         // A meeting of A: B cannot reach its audio; a deleted meeting's share link is gone.
         let id = call(&app, "POST", "/api/rpc/start_recording", Some(&a), json!({})).await.1.as_str().unwrap().to_string();
-        assert_eq!(call(&app, "GET", &format!("/api/audio/{id}?token={b}"), None, Value::Null).await.0, StatusCode::NOT_FOUND);
+        let (mb, ma) = (
+            call(&app, "POST", "/api/rpc/media_key", Some(&b), json!({})).await.1.as_str().unwrap().to_string(),
+            call(&app, "POST", "/api/rpc/media_key", Some(&a), json!({})).await.1.as_str().unwrap().to_string(),
+        );
+        assert_eq!(call(&app, "GET", &format!("/api/audio/{id}?token={mb}"), None, Value::Null).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(&app, "GET", &format!("/api/audio/{id}?token={b}"), None, Value::Null).await.0, StatusCode::UNAUTHORIZED, "no app token in URLs");
+        assert_eq!(call(&app, "POST", "/api/rpc/list_meetings", Some(&ma), json!({})).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(&app, "GET", &format!("/api/audio/{id}"), None, Value::Null).await.0, StatusCode::UNAUTHORIZED);
         let share = call(&app, "POST", "/api/rpc/share_meeting", Some(&a), json!({ "id": id, "on": true })).await.1.as_str().unwrap().to_string();
         assert_eq!(call(&app, "GET", &format!("/api/share/{share}"), None, Value::Null).await.0, StatusCode::OK);

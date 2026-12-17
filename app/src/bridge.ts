@@ -108,11 +108,17 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
   return rpc<T>(cmd, args);
 }
 
+let media: { key: string; at: number; of: string } | null = null;
+
 /** Where an <audio> element can play a meeting's recording from (with seeking), or null. */
 export async function audioUrl(id: string): Promise<string | null> {
   const acc = getAccount();
   if (acc && !(isTauri && localIds.has(id))) {
-    return `${acc.server}/api/audio/${encodeURIComponent(id)}?token=${encodeURIComponent(acc.token)}`;
+    // A short-lived audio-only key, not the session token: URLs end up in logs.
+    if (!media || media.of !== acc.token || Date.now() - media.at > 6 * 3600 * 1000) {
+      media = { key: await rpc<string>("media_key", {}), at: Date.now(), of: acc.token };
+    }
+    return `${acc.server}/api/audio/${encodeURIComponent(id)}?token=${encodeURIComponent(media.key)}`;
   }
   if (!isTauri) return null;
   const path = await tauriInvoke<string | null>("meeting_audio_path", { id });

@@ -25,7 +25,8 @@ pub fn open(path: &std::path::Path) -> Result<Connection> {
            created_at INTEGER NOT NULL,
            UNIQUE (user_id, meeting_id));",
     )?;
-    // 'app': the app's own sign-in; 'mcp': a key for Claude, good only at /api/mcp.
+    // 'app': the app's own sign-in; 'mcp': a key for Claude, good only at /api/mcp;
+    // 'media': a key for <audio> URLs, good only at /api/audio and for MEDIA_TTL.
     let has_kind: bool = conn.query_row("SELECT count(*) FROM pragma_table_info('sessions') WHERE name = 'kind'", [], |r| r.get(0))?;
     if !has_kind {
         conn.execute_batch("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'app'")?;
@@ -92,12 +93,21 @@ pub fn new_session(conn: &Connection, user_id: &str, kind: &str) -> Result<Strin
     Ok(token)
 }
 
+pub const MEDIA_TTL_MS: i64 = 12 * 3600 * 1000;
+
+/// A key for the user's audio URLs; expired ones are dropped on the way.
+pub fn media_key(conn: &Connection, user_id: &str) -> Result<String> {
+    conn.execute("DELETE FROM sessions WHERE kind = 'media' AND created_at < ?1", [now_ms() - MEDIA_TTL_MS])?;
+    new_session(conn, user_id, "media")
+}
+
 /// (user id, email) for a live session token of this kind.
 pub fn session_user(conn: &Connection, token: &str, kind: &str) -> Result<Option<(String, String)>> {
     Ok(conn
         .query_row(
-            "SELECT u.id, u.email FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1 AND s.kind = ?2",
-            params![token_hash(token), kind],
+            "SELECT u.id, u.email FROM sessions s JOIN users u ON u.id = s.user_id
+             WHERE s.token_hash = ?1 AND s.kind = ?2 AND (s.kind <> 'media' OR s.created_at > ?3)",
+            params![token_hash(token), kind, now_ms() - MEDIA_TTL_MS],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?)
@@ -169,6 +179,11 @@ mod tests {
         assert!(session_user(&conn, &k, "app").unwrap().is_none(), "an MCP key is not an app session");
         assert_eq!(session_user(&conn, &k, "mcp").unwrap().unwrap().0, id);
         assert_eq!(revoke_mcp(&conn, &id).unwrap(), 1);
+        let m = media_key(&conn, &id).unwrap();
+        assert!(session_user(&conn, &m, "app").unwrap().is_none());
+        assert!(session_user(&conn, &m, "media").unwrap().is_some());
+        conn.execute("UPDATE sessions SET created_at = 0 WHERE kind = 'media'", []).unwrap();
+        assert!(session_user(&conn, &m, "media").unwrap().is_none(), "media keys expire");
         assert!(session_user(&conn, &k, "mcp").unwrap().is_none());
         open(&dir.join("a.db")).unwrap(); // reopening an existing database migrates nothing twice
 
