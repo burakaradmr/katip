@@ -173,43 +173,66 @@ async fn move_finished(app: &AppHandle) -> Result<()> {
     let (Some(server), Some(token)) = (server, crate::secrets::get("session")) else { return Ok(()) };
     let local = db::list_meetings(&state.db.lock().unwrap(), None, None, i64::MAX)?;
     let client = reqwest::Client::new();
+    // One meeting that cannot move (too big, refused) must not hold back the rest.
+    let mut first_err = None;
     for m in local {
+        let transcribed = db::stage_status(&state.db.lock().unwrap(), &m.id, "transcript").ok().as_deref() == Some("done");
         match m.status.as_str() {
             "ready" => {}
+            // Failed after its transcript: move what the user may have fixed, the server redoes the rest.
+            "failed" if transcribed => {}
             "failed" => {
                 let _ = state.queue.send(m.id);
                 continue;
             }
             _ => continue, // recording, or already queued: `process` uploads it when it gets there
         }
-        let (ex, path) = {
-            let conn = state.db.lock().unwrap();
-            (db::export_meeting(&conn, &m.id)?, db::audio_path(&conn, &m.id)?)
-        };
+        if let Err(e) = move_one(app, &client, &server, &token, &m.id, m.status == "failed").await {
+            first_err.get_or_insert(e.context(m.title.clone()));
+        }
+    }
+    first_err.map_or(Ok(()), Err)
+}
+
+async fn move_one(app: &AppHandle, client: &reqwest::Client, server: &str, token: &str, id: &str, failed: bool) -> Result<()> {
+    let state = app.state::<AppState>();
+    let (ex, path) = {
+        let conn = state.db.lock().unwrap();
+        (db::export_meeting(&conn, id)?, db::audio_path(&conn, id)?)
+    };
+    client
+        .post(format!("{server}/api/rpc/import_meeting"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "meeting": ex }))
+        .send()
+        .await?
+        .error_for_status()?;
+    if let Some(p) = path.as_deref().filter(|p| std::path::Path::new(p).exists()) {
+        let file = tokio::fs::File::open(p).await.context("kayıt açılamadı")?;
         client
-            .post(format!("{server}/api/rpc/import_meeting"))
-            .bearer_auth(&token)
-            .json(&serde_json::json!({ "meeting": ex }))
+            .post(reqwest::Url::parse_with_params(&format!("{server}/api/import_audio"), &[("id", id)])?)
+            .bearer_auth(token)
+            .body(reqwest::Body::from(file))
+            .timeout(std::time::Duration::from_secs(60 * 60))
             .send()
             .await?
             .error_for_status()?;
-        if let Some(p) = path.as_deref().filter(|p| std::path::Path::new(p).exists()) {
-            let file = tokio::fs::File::open(p).await.context("kayıt açılamadı")?;
-            client
-                .post(reqwest::Url::parse_with_params(&format!("{server}/api/import_audio"), &[("id", &m.id)])?)
-                .bearer_auth(&token)
-                .body(reqwest::Body::from(file))
-                .timeout(std::time::Duration::from_secs(60 * 60))
-                .send()
-                .await?
-                .error_for_status()?;
-        }
-        db::delete_meeting(&state.db.lock().unwrap(), &m.id)?;
-        if let Some(p) = path {
-            let _ = std::fs::remove_file(p);
-        }
-        let _ = app.emit("meeting:uploaded", serde_json::json!({ "from": m.id, "to": m.id }));
     }
+    if failed {
+        // From its first unfinished stage, once the audio is there.
+        client
+            .post(format!("{server}/api/rpc/rerun"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "id": id }))
+            .send()
+            .await?
+            .error_for_status()?;
+    }
+    db::delete_meeting(&state.db.lock().unwrap(), id)?;
+    if let Some(p) = path {
+        let _ = std::fs::remove_file(p);
+    }
+    let _ = app.emit("meeting:uploaded", serde_json::json!({ "from": id, "to": id }));
     Ok(())
 }
 
