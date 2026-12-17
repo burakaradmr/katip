@@ -372,6 +372,18 @@ function Transcript(props: { meetingId: string; segments: Segment[] }) {
     if (audio.current) audio.current.currentTime = ms / 1000;
     play();
   };
+  // Space plays and pauses, unless typing or on a button (where Space clicks it).
+  useEffect(() => {
+    if (!player) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (e.key !== " " || t.closest("input, textarea, select, button, [contenteditable=true]")) return;
+      e.preventDefault();
+      audio.current?.paused ? play() : audio.current?.pause();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [player]);
 
   // Consecutive lines from the same speaker are shown as one block.
   const blocks: Segment[][] = [];
@@ -398,6 +410,7 @@ function Transcript(props: { meetingId: string; segments: Segment[] }) {
           <Button
             size="icon-sm"
             variant="ghost"
+            title="Boşluk tuşu"
             aria-label={playing ? "Duraklat" : "Kaydı dinle"}
             onClick={() => (playing ? audio.current?.pause() : play())}
           >
