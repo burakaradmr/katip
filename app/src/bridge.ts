@@ -2,7 +2,7 @@
 // - desktop, no account: Tauri commands on the local library (as before);
 // - desktop with an account, or a browser/iPhone: the Katip server over HTTP + server-sent events.
 // Recording stays on the device: Tauri's recorder on the desktop, MediaRecorder in a browser.
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import * as webrec from "./webrec";
 
@@ -106,6 +106,17 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
     if (cmd === "discard_recording") return webrec.discard() as Promise<T>;
   }
   return rpc<T>(cmd, args);
+}
+
+/** Where an <audio> element can play a meeting's recording from (with seeking), or null. */
+export async function audioUrl(id: string): Promise<string | null> {
+  const acc = getAccount();
+  if (acc && !(isTauri && localIds.has(id))) {
+    return `${acc.server}/api/audio/${encodeURIComponent(id)}?token=${encodeURIComponent(acc.token)}`;
+  }
+  if (!isTauri) return null;
+  const path = await tauriInvoke<string | null>("meeting_audio_path", { id });
+  return path && convertFileSrc(path);
 }
 
 function rpc<T>(cmd: string, args: Record<string, unknown>) {

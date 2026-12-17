@@ -174,6 +174,14 @@ fn get_speaker_clip(state: State<AppState>, speaker_id: String) -> CmdResult<tau
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// The meeting's recording on this computer, for the player (served by the asset protocol,
+/// which only reaches the recordings folder).
+#[tauri::command]
+fn meeting_audio_path(state: State<AppState>, id: String) -> CmdResult<Option<String>> {
+    let path = db::audio_path(&state.db.lock().unwrap(), &id).map_err(anyerr)?;
+    Ok(path.filter(|p| std::path::Path::new(p).is_file()))
+}
+
 #[tauri::command]
 fn name_speaker(state: State<AppState>, speaker_id: String, name: String) -> CmdResult<()> {
     db::name_speaker(&state.db.lock().unwrap(), &speaker_id, &name).map_err(anyerr)
@@ -520,6 +528,7 @@ pub fn run() {
             get_meeting,
             get_transcript,
             get_speaker_clip,
+            meeting_audio_path,
             name_speaker,
             list_people,
             update_meeting,

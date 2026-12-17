@@ -142,8 +142,9 @@ fn unauthorized() -> ApiError {
     ApiError(StatusCode::UNAUTHORIZED, "oturum geçersiz, yeniden giriş yap".into())
 }
 
-/// Bearer token from the header. Only /api/events also takes `?token=` (EventSource cannot
-/// set headers): elsewhere a token in the URL would end up in proxy logs.
+/// Bearer token from the header. Only /api/events and /api/audio also take `?token=`
+/// (EventSource and <audio> cannot set headers): elsewhere a token in the URL would end up
+/// in proxy logs.
 fn token(headers: &HeaderMap) -> Option<&str> {
     headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
 }
@@ -382,6 +383,22 @@ async fn save_body(body: Body, path: &std::path::Path) -> Result<(), ApiError> {
     Ok(res?)
 }
 
+/// A meeting's recording for the player, with Range requests for seeking.
+async fn audio(
+    State(srv): State<Srv>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    req: axum::extract::Request,
+) -> Result<Response, ApiError> {
+    let user = session(&srv, token(&headers).or(q.get("token").map(String::as_str)), "app")?;
+    let path = db::audio_path(&user.db.lock().unwrap(), &id).ok().flatten().map(PathBuf::from);
+    // Only files in the user's own folder (paths are written by this server, but still).
+    let path = path.filter(|p| p.starts_with(&user.dir) && p.is_file()).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "kayıt yok".into()))?;
+    let res = ServeFile::new(path).try_call(req).await.map_err(anyhow::Error::from)?;
+    Ok(res.map(Body::new).into_response())
+}
+
 fn wav_duration_ms(path: &std::path::Path) -> Option<i64> {
     use std::io::Read;
     let mut h = [0u8; 44];
@@ -493,6 +510,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/upload", post(upload).layer(DefaultBodyLimit::disable()))
         .route("/api/import_audio", post(import_audio).layer(DefaultBodyLimit::disable()))
         .route("/api/events", get(events))
+        .route("/api/audio/{id}", get(audio))
         .layer(cors)
         .fallback_service(ServeDir::new(&web).fallback(ServeFile::new(web.join("index.html"))))
         .with_state(srv);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getAccount, isTauri, listen } from "@/bridge";
+import { audioUrl, getAccount, isTauri, listen } from "@/bridge";
 import { AnimatePresence, motion } from "framer-motion";
 import { Article, ChatsCircle, CheckSquare, NotePencil, Sparkle } from "@phosphor-icons/react";
 import {
@@ -7,6 +7,7 @@ import {
   CheckIcon,
   CopyIcon,
   Loader2Icon,
+  PauseIcon,
   PencilIcon,
   PlayIcon,
   PlusIcon,
@@ -184,7 +185,7 @@ export function MeetingView(props: { id: string; isRecording: boolean; onDeleted
           )}
           {tab === "transcript" &&
             (segments.length ? (
-              <Transcript segments={segments} />
+              <Transcript meetingId={id} segments={segments} />
             ) : (
               <EmptyState icon={<ChatsCircle />} title="Transkript henüz yok">
                 {props.isRecording ? "Kayıt bitince hazırlanır." : "İşleme bitince burada görünür."}
@@ -325,7 +326,30 @@ function Summary(props: { m: MeetingDetail; onSave: (v: string) => void }) {
   );
 }
 
-function Transcript(props: { segments: Segment[] }) {
+/** The transcript with the recording above it: a line's time plays from there, and the
+ * line being heard is highlighted. Without a recording (or one that will not load) it is
+ * just the text. */
+function Transcript(props: { meetingId: string; segments: Segment[] }) {
+  const audio = useRef<HTMLAudioElement>(null);
+  const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [at, setAt] = useState(-1); // ms; -1 until played, so nothing is highlighted
+  const [dur, setDur] = useState(0);
+  const [rate, setRate] = useState(1);
+  useEffect(() => {
+    setFailed(false);
+    setAt(-1);
+    audioUrl(props.meetingId).then(setSrc, () => setSrc(null));
+  }, [props.meetingId]);
+  const player = !!src && !failed;
+  const seek = (ms: number) => {
+    const a = audio.current;
+    if (!a) return;
+    a.currentTime = ms / 1000;
+    a.play().catch(() => {});
+  };
+
   // Consecutive lines from the same speaker are shown as one block.
   const blocks: Segment[][] = [];
   for (const s of props.segments) {
@@ -335,13 +359,62 @@ function Transcript(props: { segments: Segment[] }) {
   }
   return (
     <div className="flex flex-col gap-1">
+      {player && (
+        <div className="sticky top-0 z-10 mb-2 flex items-center gap-2 rounded-xl border bg-background/95 px-2 py-1.5 backdrop-blur">
+          <audio
+            ref={audio}
+            src={src}
+            preload="metadata"
+            onLoadedMetadata={(e) => setDur(e.currentTarget.duration * 1000)}
+            onTimeUpdate={(e) => setAt(e.currentTarget.currentTime * 1000)}
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            onError={() => setFailed(true)}
+          />
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label={playing ? "Duraklat" : "Kaydı dinle"}
+            onClick={() => (playing ? audio.current?.pause() : audio.current?.play().catch(() => {}))}
+          >
+            {playing ? <PauseIcon /> : <PlayIcon />}
+          </Button>
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+            {formatClock(Math.max(at, 0))} / {formatClock(dur)}
+          </span>
+          <input
+            type="range"
+            aria-label="Kayıtta konum"
+            min={0}
+            max={Math.round(dur)}
+            step={1000}
+            value={Math.round(Math.max(at, 0))}
+            onChange={(e) => audio.current && (audio.current.currentTime = Number(e.target.value) / 1000)}
+            className="min-w-0 flex-1 accent-foreground"
+          />
+          <button
+            className="rounded-md px-1.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums hover:bg-muted"
+            aria-label="Oynatma hızı"
+            onClick={() => {
+              const r = rate === 1 ? 1.5 : rate === 1.5 ? 2 : 1;
+              setRate(r);
+              if (audio.current) audio.current.playbackRate = r;
+            }}
+          >
+            {rate}×
+          </button>
+        </div>
+      )}
       {blocks.map((b, i) => (
         <motion.div
           key={b[0].id}
           initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ ...SPRING, delay: Math.min(i, 12) * 0.02 }}
-          className="flex gap-3 rounded-lg px-2 py-2 hover:bg-muted/40"
+          className={cn(
+            "flex gap-3 rounded-lg px-2 py-2 hover:bg-muted/40",
+            at >= b[0].start_ms && at < b[b.length - 1].end_ms && "bg-muted/60",
+          )}
         >
           <span
             className={cn(
@@ -354,7 +427,18 @@ function Transcript(props: { segments: Segment[] }) {
           <div className="flex-1">
             <div className="flex items-baseline gap-2">
               <span className="text-sm font-medium">{b[0].speaker_name}</span>
-              <span className="font-mono text-xs text-muted-foreground tabular-nums">{formatClock(b[0].start_ms)}</span>
+              {player ? (
+                <button
+                  className="group/t flex items-center gap-1 font-mono text-xs text-muted-foreground tabular-nums hover:text-foreground"
+                  aria-label={`${formatClock(b[0].start_ms)} anından dinle`}
+                  onClick={() => seek(b[0].start_ms)}
+                >
+                  {formatClock(b[0].start_ms)}
+                  <PlayIcon className="size-3 opacity-0 transition-opacity group-hover/t:opacity-100" />
+                </button>
+              ) : (
+                <span className="font-mono text-xs text-muted-foreground tabular-nums">{formatClock(b[0].start_ms)}</span>
+              )}
             </div>
             <p className="text-sm leading-relaxed text-foreground/90">{b.map((s) => s.text).join(" ")}</p>
           </div>
