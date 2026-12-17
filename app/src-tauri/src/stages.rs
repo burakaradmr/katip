@@ -58,11 +58,12 @@ async fn run_inner(cx: &Ctx<'_>, id: &str) -> Result<()> {
     db::set_status(&cx.db.lock().unwrap(), id, "processing", None)?;
 
     if !stage_done(cx, id, "transcript")? {
-        let (path, vocab) = {
+        let (path, vocab, online) = {
             let conn = cx.db.lock().unwrap();
-            (db::audio_path(&conn, id)?.context("kayıt dosyası yok")?, db::vocabulary(&conn)?)
+            let online = conn.query_row("SELECT source = 'online' FROM meetings WHERE id = ?1", [id], |r| r.get(0))?;
+            (db::audio_path(&conn, id)?.context("kayıt dosyası yok")?, db::vocabulary(&conn)?, online)
         };
-        let t = stt::transcribe(cx.deepgram_key.as_deref(), path.as_ref(), &settings.language, &vocab).await?;
+        let t = stt::transcribe(cx.deepgram_key.as_deref(), path.as_ref(), &settings.language, &vocab, online).await?;
         if t.segments.is_empty() {
             anyhow::bail!("kayıtta konuşma bulunamadı");
         }

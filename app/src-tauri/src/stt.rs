@@ -12,11 +12,14 @@ pub struct Transcript {
     pub segments: Vec<RawSegment>,
 }
 
+/// `online`: channel 0 is your own mic (one voice by design); otherwise, as in a room or a
+/// phone recording, everyone may be on it.
 pub async fn transcribe(
     key: Option<&str>,
     wav: &Path,
     language: &str,
     vocabulary: &[String],
+    online: bool,
 ) -> Result<Transcript> {
     let Some(key) = key else { return Ok(demo()) };
     let mut q = vec![
@@ -41,7 +44,7 @@ pub async fn transcribe(
     // nova-3 can hear one voice where there are two (two people around one phone, in Turkish
     // at least), while nova-2 still tells them apart: for such channels take the speakers from
     // a nova-2 pass and keep nova-3's words.
-    let lone = lone_channels(&main);
+    let lone = lone_channels(&main, online);
     if !lone.is_empty() {
         let mut q = vec![("model", "nova-2".to_string()), ("multichannel", "true".into()), ("diarize", "true".into())];
         match t.language.as_deref().or(Some(language).filter(|l| *l != "auto")) {
@@ -172,12 +175,12 @@ fn transcript(r: &DgResponse) -> Transcript {
     }
 }
 
-/// Channels with enough speech that diarization put all on one speaker. In two-channel audio
-/// channel 0 is your own mic, where one voice is expected.
-fn lone_channels(r: &DgResponse) -> Vec<usize> {
-    let n = r.results.channels.len().min(2);
-    (0..n)
-        .filter(|&ch| n == 1 || ch != 0)
+/// Channels with enough speech that diarization put all on one speaker. In an online meeting
+/// channel 0 is your own mic, where one voice is expected. (The desktop records two channels
+/// in a room too, with everyone on channel 0.)
+fn lone_channels(r: &DgResponse, online: bool) -> Vec<usize> {
+    (0..r.results.channels.len().min(2))
+        .filter(|&ch| !(online && ch == 0))
         .filter(|&ch| {
             let w = words(r, ch);
             w.len() >= 15 && w.iter().all(|x| x.speaker == w[0].speaker)
@@ -321,18 +324,20 @@ mod tests {
         let words2 = (0..16).map(|i| w(i as f64 * 0.5 + 0.05, if (6..10).contains(&i) { 1 } else { 0 }, "y")).collect::<Vec<_>>().join(",");
         let aux = format!(r#"{{"results":{{"channels":[{{"alternatives":[{{"words":[{words2}]}}]}}]}}}}"#);
         let (main, aux): (DgResponse, DgResponse) = (serde_json::from_str(&main).unwrap(), serde_json::from_str(&aux).unwrap());
-        assert_eq!(lone_channels(&main), vec![0]);
+        assert_eq!(lone_channels(&main, false), vec![0]);
         let segs = rediarize(&main, &aux, 0).unwrap();
         assert_eq!(segs.iter().map(|s| s.speaker).collect::<Vec<_>>(), vec![0, 1, 0]);
         assert_eq!(segs[1].text, "w6 w7 w8 w9");
         assert_eq!((segs[1].start_ms, segs[1].end_ms), (3000, 4900));
         // nova-2 hearing one voice too changes nothing.
         assert!(rediarize(&main, &main, 0).is_none());
-        // Two channels: your own mic (0) is one voice by design; only the other side is checked.
+        // Online: your own mic (0) is one voice by design; only the other side is checked.
+        // In a room everyone is on channel 0 of the desktop's two-channel file.
         let two: DgResponse = serde_json::from_str(&format!(
             r#"{{"results":{{"channels":[{{"alternatives":[{{"words":[{words3}]}}]}},{{"alternatives":[{{"words":[{words3}]}}]}}]}}}}"#
         ))
         .unwrap();
-        assert_eq!(lone_channels(&two), vec![1]);
+        assert_eq!(lone_channels(&two, true), vec![1]);
+        assert_eq!(lone_channels(&two, false), vec![0, 1]);
     }
 }
