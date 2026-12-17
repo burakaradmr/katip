@@ -7,6 +7,7 @@ pub mod mcp;
 mod pipeline;
 #[cfg_attr(any(not(windows), katip_cpal), path = "recorder_cpal.rs")]
 mod recorder;
+mod remind;
 mod secrets;
 mod settings;
 mod stages;
@@ -452,6 +453,7 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
@@ -480,6 +482,7 @@ pub fn run() {
                 set_taskbar_icon(&w);
             }
             detect::spawn(app.handle().clone());
+            remind::spawn(app.handle().clone());
             {
                 use tauri_plugin_global_shortcut::GlobalShortcutExt;
                 // Another app may own the combo; the app must still start.

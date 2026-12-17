@@ -139,7 +139,8 @@ fn words(r: &DgResponse, ch: usize) -> &[DgWord] {
     r.results.channels.get(ch).and_then(|c| c.alternatives.first()).map_or(&[], |a| &a.words)
 }
 
-pub fn parse_deepgram(body: &str) -> Result<Transcript> {
+#[cfg(test)]
+fn parse_deepgram(body: &str) -> Result<Transcript> {
     let r: DgResponse = serde_json::from_str(body).context("Deepgram yanıtı okunamadı")?;
     Ok(transcript(&r))
 }
