@@ -1,4 +1,6 @@
 // Recording in a browser (iPhone PWA): microphone only, MediaRecorder, uploaded when stopped.
+// Every chunk is also kept in IndexedDB, so a recording survives a reload or a killed tab:
+// the next page load offers it for upload.
 import { api, emit } from "./bridge";
 
 interface Active {
@@ -18,8 +20,60 @@ let pending: { id: string; blob: Blob; durationMs: number } | null = null;
 
 export function state() {
   if (rec) return { meeting_id: rec.id, elapsed_ms: Date.now() - rec.started };
-  if (pending) return { meeting_id: pending.id, elapsed_ms: pending.durationMs };
+  if (pending) return { meeting_id: pending.id, elapsed_ms: pending.durationMs, upload_pending: true };
   return null;
+}
+
+// --- IndexedDB copy: one recording at a time ------------------------------
+
+let dbp: Promise<IDBDatabase> | null = null;
+function store(name: "meta" | "chunks", mode: IDBTransactionMode = "readonly") {
+  dbp ??= new Promise((res, rej) => {
+    const r = indexedDB.open("katip-rec", 1);
+    r.onupgradeneeded = () => {
+      r.result.createObjectStore("meta", { keyPath: "id" });
+      r.result.createObjectStore("chunks", { autoIncrement: true });
+    };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  return dbp.then((d) => d.transaction(name, mode).objectStore(name));
+}
+function done<T>(r: IDBRequest<T>) {
+  return new Promise<T>((res, rej) => {
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+const keep = (p: Promise<unknown>) => p.catch(() => {}); // the copy is a safety net, never a reason to fail
+const forget = () => Promise.all([store("meta", "readwrite").then((s) => done(s.clear())), store("chunks", "readwrite").then((s) => done(s.clear()))]);
+
+/** A recording left in IndexedDB by an earlier page becomes the pending upload. */
+export async function recover() {
+  if (rec || pending || typeof indexedDB === "undefined") return;
+  try {
+    const [meta] = (await store("meta").then((s) => done(s.getAll()))) as { id: string; mime: string; started: number }[];
+    if (!meta) return;
+    const chunks = (await store("chunks").then((s) => done(s.getAll()))) as { at: number; blob: Blob }[];
+    const last = chunks.length ? chunks[chunks.length - 1].at : meta.started;
+    // Still being written by another tab (a chunk a second): look again later.
+    if (Date.now() - last < 10_000) return void setTimeout(recover, 10_000);
+    if (rec || pending) return;
+    if (!chunks.length) return void (await forget());
+    pending = { id: meta.id, blob: new Blob(chunks.map((c) => c.blob), { type: meta.mime }), durationMs: last - meta.started };
+    window.addEventListener("beforeunload", warn);
+    emit("recording:changed");
+  } catch {
+    // no IndexedDB (private mode): nothing to recover
+  }
+}
+
+/** Drops a recording that cannot be uploaded (its meeting was deleted, say). */
+export async function discard() {
+  pending = null;
+  await keep(forget());
+  window.removeEventListener("beforeunload", warn);
+  emit("recording:changed");
 }
 
 export async function start(id: string) {
@@ -30,7 +84,13 @@ export async function start(id: string) {
   const mime = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm"].find((t) => MediaRecorder.isTypeSupported(t));
   const mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 64000 } : undefined);
   const chunks: Blob[] = [];
-  mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  const started = Date.now();
+  await keep(forget().then(() => store("meta", "readwrite").then((s) => done(s.put({ id, mime: mr.mimeType, started })))));
+  mr.ondataavailable = (e) => {
+    if (!e.data.size) return;
+    chunks.push(e.data);
+    keep(store("chunks", "readwrite").then((s) => done(s.add({ at: Date.now(), blob: e.data }))));
+  };
   mr.start(1000);
 
   const ctx = new AudioContext();
@@ -48,7 +108,7 @@ export async function start(id: string) {
 
   // iOS stops the microphone when the screen locks: keep it on while recording.
   const lock = await navigator.wakeLock?.request("screen").catch(() => null);
-  rec = { id, started: Date.now(), mr, chunks, stream, ctx, timer, lock: lock ?? null };
+  rec = { id, started, mr, chunks, stream, ctx, timer, lock: lock ?? null };
   window.addEventListener("beforeunload", warn);
   emit("recording:changed");
 }
@@ -77,9 +137,10 @@ export async function stop(): Promise<string | null> {
     await api(`/api/upload?id=${encodeURIComponent(p.id)}&ext=${ext}`, { method: "POST", body: p.blob });
   } catch (e) {
     emit("recording:changed");
-    throw `Yükleme başarısız, kayıt telefonda duruyor; tekrar "Durdur"a bas. (${e})`;
+    throw `Yükleme başarısız, kayıt telefonda duruyor; tekrar "Yükle"ye bas. (${e})`;
   }
   pending = null;
+  await keep(forget());
   window.removeEventListener("beforeunload", warn);
   emit("recording:changed");
   return p.id;

@@ -99,7 +99,9 @@ export const api = {
   listMicrophones: () => invoke<Device[]>("list_microphones"),
   startRecording: (source: "online" | "in_person") => invoke<string>("start_recording", { source }),
   stopRecording: () => invoke<string | null>("stop_recording"),
-  recordingState: () => invoke<{ meeting_id: string; elapsed_ms: number } | null>("recording_state"),
+  /** upload_pending: a stopped browser recording whose upload has not gone through yet. */
+  recordingState: () => invoke<{ meeting_id: string; elapsed_ms: number; upload_pending?: boolean } | null>("recording_state"),
+  discardRecording: () => invoke<void>("discard_recording"),
   showMainWindow: () => invoke<void>("show_main_window"),
   switchMicrophone: (micId: string) => invoke<void>("switch_microphone", { micId }),
   listMeetings: (query?: string, tagId?: string | null) =>

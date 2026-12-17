@@ -13,6 +13,7 @@ import {
   SettingsIcon,
   SparklesIcon,
   SquareIcon,
+  UploadIcon,
   UsersIcon,
   XIcon,
 } from "lucide-react";
@@ -71,7 +72,7 @@ export default function App() {
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [openTasks, setOpenTasks] = useState(0);
   const [view, setView] = useState<View>({ kind: "overview" });
-  const [recording, setRecording] = useState<{ meeting_id: string; elapsed_ms: number } | null>(null);
+  const [recording, setRecording] = useState<{ meeting_id: string; elapsed_ms: number; upload_pending?: boolean } | null>(null);
   const [setup, setSetup] = useState<SetupStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const isMobile = useIsMobile();
@@ -150,6 +151,7 @@ export default function App() {
                 <motion.div key="rec" initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} transition={SPRING}>
                   <RecordingCard
                     elapsedStart={recording.elapsed_ms}
+                    waiting={recording.upload_pending}
                     onOpen={() => setView({ kind: "meeting", id: recording.meeting_id })}
                     onStopped={(id) => {
                       setRecording(null);
@@ -356,6 +358,7 @@ export default function App() {
           {recording ? (
             <RecordingCard
               elapsedStart={recording.elapsed_ms}
+                    waiting={recording.upload_pending}
               onOpen={() => setView({ kind: "meeting", id: recording.meeting_id })}
               onStopped={(id) => {
                 setRecording(null);
@@ -375,14 +378,19 @@ export default function App() {
   );
 }
 
-function RecordingCard(props: { elapsedStart: number; onOpen: () => void; onStopped: (id: string) => void }) {
+/** `waiting`: the recording has stopped and only its upload is left (it failed, or the page was
+ * reloaded mid-recording): no clock, "Yükle" retries, "Sil" drops it. */
+function RecordingCard(props: { elapsedStart: number; waiting?: boolean; onOpen: () => void; onStopped: (id: string) => void }) {
   const [elapsed, setElapsed] = useState(props.elapsedStart);
   const [levels, setLevels] = useState({ mic: 0, system: 0 });
   const [busy, setBusy] = useState(false);
   const [armed, setArmed] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [mics, setMics] = useState<Device[]>([]);
 
   useEffect(() => {
+    setElapsed(props.elapsedStart);
+    if (props.waiting) return;
     api.listMicrophones().then(setMics).catch(() => setMics([]));
     const started = Date.now() - props.elapsedStart;
     const t = setInterval(() => setElapsed(Date.now() - started), 500);
@@ -391,18 +399,25 @@ function RecordingCard(props: { elapsedStart: number; onOpen: () => void; onStop
       clearInterval(t);
       un.then((f) => f());
     };
-  }, [props.elapsedStart]);
+  }, [props.elapsedStart, props.waiting]);
 
   async function stop() {
     // Short recordings are often accidental stops: ask for a second click instead of a dialog.
-    if (elapsed < 5 * 60 * 1000 && !armed) {
+    if (!props.waiting && elapsed < 5 * 60 * 1000 && !armed) {
       setArmed(true);
       setTimeout(() => setArmed(false), 4000);
       return;
     }
     setBusy(true);
-    const id = await api.stopRecording();
-    if (id) props.onStopped(id);
+    setError(null);
+    try {
+      const id = await api.stopRecording();
+      if (id) props.onStopped(id);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -410,19 +425,28 @@ function RecordingCard(props: { elapsedStart: number; onOpen: () => void; onStop
       <div className="flex items-center gap-2">
         <button onClick={props.onOpen} className="flex items-center gap-2 font-mono text-sm font-medium tabular-nums">
           <span className="relative flex size-2.5">
-            <span className="absolute inline-flex size-full animate-ping rounded-full bg-red-500 opacity-60 motion-reduce:animate-none" />
-            <span className="relative inline-flex size-2.5 rounded-full bg-red-500" />
+            {!props.waiting && (
+              <span className="absolute inline-flex size-full animate-ping rounded-full bg-red-500 opacity-60 motion-reduce:animate-none" />
+            )}
+            <span className={cn("relative inline-flex size-2.5 rounded-full", props.waiting ? "bg-amber-500" : "bg-red-500")} />
           </span>
           {formatClock(elapsed)}
         </button>
-        <Button size="sm" variant="destructive" className="ml-auto" disabled={busy} onClick={stop}>
-          <SquareIcon className="fill-current" />
-          {armed ? "Emin misin?" : "Durdur"}
+        {props.waiting && (
+          <Button size="sm" variant="ghost" className="ml-auto text-muted-foreground" disabled={busy} onClick={() => api.discardRecording()}>
+            Sil
+          </Button>
+        )}
+        <Button size="sm" variant={props.waiting ? "default" : "destructive"} className={props.waiting ? "" : "ml-auto"} disabled={busy} onClick={stop}>
+          {props.waiting ? <UploadIcon /> : <SquareIcon className="fill-current" />}
+          {props.waiting ? (busy ? "Yükleniyor…" : "Yükle") : armed ? "Emin misin?" : "Durdur"}
         </Button>
       </div>
-      <LevelMeter label="Mikrofon" value={levels.mic} />
+      {props.waiting && !error && <p className="text-xs text-muted-foreground">Kayıt durdu ama sunucuya gitmedi; telefonda duruyor.</p>}
+      {error && <p className="text-xs text-destructive">{error}</p>}
+      {!props.waiting && <LevelMeter label="Mikrofon" value={levels.mic} />}
       {isTauri && <LevelMeter label="Bilgisayar" value={levels.system} />}
-      {mics.length > 1 && (
+      {!props.waiting && mics.length > 1 && (
         <select
           className="h-7 rounded-md border border-input bg-transparent px-1.5 text-xs text-muted-foreground outline-none"
           defaultValue=""

@@ -71,6 +71,7 @@ export async function api<T>(path: string, init: RequestInit & { server?: string
 
 // Desktop recordings live in the local library until uploaded; their screens read it there.
 const localIds = new Set<string>();
+let recovering: Promise<void> | null = null;
 
 export async function invoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const target = (args.id ?? args.meetingId) as string | undefined;
@@ -89,7 +90,10 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
   }
   if (!isTauri) {
     // Browser recording: the server creates the meeting, the page records and uploads.
-    if (cmd === "recording_state") return webrec.state() as T;
+    if (cmd === "recording_state") {
+      await (recovering ??= webrec.recover());
+      return webrec.state() as T;
+    }
     if (cmd === "start_recording") {
       const id = await rpc<string>("start_recording", args);
       await webrec.start(id).catch(async (e) => {
@@ -99,6 +103,7 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       return id as T;
     }
     if (cmd === "stop_recording") return webrec.stop() as Promise<T>;
+    if (cmd === "discard_recording") return webrec.discard() as Promise<T>;
   }
   return rpc<T>(cmd, args);
 }

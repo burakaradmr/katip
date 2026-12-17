@@ -298,9 +298,9 @@ async fn upload(
             .args(["-ar", "16000", "-c:a", "pcm_s16le", "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact"])
             .arg(&wav)
             .output()
-            .await
-            .context("ffmpeg çalıştırılamadı")?;
+            .await;
         let _ = tokio::fs::remove_file(&raw).await;
+        let out = out.context("ffmpeg çalıştırılamadı")?;
         if !out.status.success() {
             let msg = String::from_utf8_lossy(&out.stderr);
             return Err(anyhow::anyhow!("ses dönüştürülemedi: {}", msg.lines().last().unwrap_or("")).into());
@@ -445,7 +445,9 @@ fn resume(srv: &Server) -> anyhow::Result<()> {
     for d in dirs.flatten() {
         let user = srv.user(&d.file_name().to_string_lossy())?;
         let list = db::unfinished(&user.db.lock().unwrap())?;
-        for (id, _) in list {
+        // 'recording' here is a browser recording still waiting for its upload, which
+        // queues it itself; queued now it would fail for want of audio and refuse the upload.
+        for (id, _) in list.into_iter().filter(|(_, status)| status != "recording") {
             srv.enqueue(&user, &id);
         }
     }
