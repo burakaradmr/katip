@@ -95,7 +95,7 @@ export function MeetingView(props: { id: string; isRecording: boolean; onDeleted
           <StatusBadge status={m.status} />
           {m.stt_provider === "demo" && <Badge variant="outline">demo transkript</Badge>}
         </div>
-        <Speakers speakers={m.speakers} onNamed={() => run(async () => {})} />
+        <Speakers speakers={m.speakers} segments={segments} onNamed={() => run(async () => {})} />
         <Tags tags={m.tags} onAdd={(name) => run(() => api.tagMeeting(id, name))} onRemove={(tagId) => run(() => api.untagMeeting(id, tagId))} />
         <div className="flex flex-wrap items-center gap-2">
           {m.status === "ready" && isTauri && !getAccount() &&
@@ -109,6 +109,7 @@ export function MeetingView(props: { id: string; isRecording: boolean; onDeleted
               </Button>
             ))}
           {m.status === "ready" && <FindReplace onRun={(f, r, v) => run(() => api.replaceInMeeting(id, f, r, v))} />}
+          {m.status === "ready" && <ExportButton m={m} segments={segments} />}
           {m.status === "ready" && (
             <Button size="sm" variant="ghost" onClick={() => run(() => api.rerun(id, "summary"))}>
               <RefreshCwIcon /> Notları yeniden yaz
@@ -575,16 +576,37 @@ function FindReplace(props: { onRun: (find: string, replace: string, vocab: bool
   );
 }
 
-function Speakers(props: { speakers: Speaker[]; onNamed: () => void }) {
+const SHARE_COLORS = ["bg-chart-1", "bg-chart-2", "bg-chart-3", "bg-chart-4", "bg-chart-5"];
+
+/** Milliseconds each speaker talked; overlapping speech counts for everyone talking. */
+export function talkTime(segments: Segment[]) {
+  const t = new Map<string, number>();
+  for (const s of segments) if (s.speaker_id) t.set(s.speaker_id, (t.get(s.speaker_id) ?? 0) + Math.max(0, s.end_ms - s.start_ms));
+  return t;
+}
+
+function Speakers(props: { speakers: Speaker[]; segments: Segment[]; onNamed: () => void }) {
   const [open, setOpen] = useState<string | null>(null);
   const [people, setPeople] = useState<string[]>([]);
   useEffect(() => {
     api.listPeople().then(setPeople);
   }, [open]);
   if (!props.speakers.length) return null;
+  const talk = talkTime(props.segments);
+  const total = [...talk.values()].reduce((a, b) => a + b, 0);
+  const share = (id: string) => (total ? (talk.get(id) ?? 0) / total : 0);
+  const showShare = props.speakers.filter((s) => talk.get(s.id)).length > 1;
   return (
-    <div className="flex flex-wrap gap-1.5">
-      {props.speakers.map((s) => (
+    <div className="flex flex-col gap-2">
+      {showShare && (
+        <div className="flex h-1.5 w-full max-w-md overflow-hidden rounded-full bg-muted" aria-hidden>
+          {props.speakers.map((s, i) => (
+            <div key={s.id} className={SHARE_COLORS[i % SHARE_COLORS.length]} style={{ width: `${share(s.id) * 100}%` }} />
+          ))}
+        </div>
+      )}
+      <div className="flex flex-wrap gap-1.5">
+      {props.speakers.map((s, i) => (
         <div key={s.id} className="relative">
           <button
             onClick={() => setOpen(open === s.id ? null : s.id)}
@@ -597,6 +619,11 @@ function Speakers(props: { speakers: Speaker[]; onNamed: () => void }) {
               {s.name.slice(0, 1).toLocaleUpperCase("tr")}
             </span>
             {s.name}
+            {showShare && (
+              <span className="flex items-center gap-1 text-xs text-muted-foreground tabular-nums" title={`${formatClock(talk.get(s.id) ?? 0)} konuştu`}>
+                <span className={cn("size-1.5 rounded-full", SHARE_COLORS[i % SHARE_COLORS.length])} />%{Math.round(share(s.id) * 100)}
+              </span>
+            )}
           </button>
           <AnimatePresence>
             {open === s.id && (
@@ -613,6 +640,7 @@ function Speakers(props: { speakers: Speaker[]; onNamed: () => void }) {
           </AnimatePresence>
         </div>
       ))}
+      </div>
     </div>
   );
 }
@@ -680,5 +708,51 @@ function SpeakerPopover(props: { speaker: Speaker; people: string[]; onDone: () 
       </Button>
       {err && <p className="text-xs text-destructive">{err}</p>}
     </motion.div>
+  );
+}
+
+/** The meeting as one Markdown document: summary, tasks, notes and the transcript. */
+export function meetingMarkdown(m: MeetingDetail, segments: Segment[]) {
+  const out = [`# ${m.title}`, ""];
+  const meta = [formatDate(m.started_at)];
+  if (m.ended_at) meta.push(formatClock(m.ended_at - m.started_at));
+  const names = m.speakers.map((s) => s.name);
+  if (names.length) meta.push(names.join(", "));
+  out.push(meta.join(" · "), "");
+  // The summary brings its own "##" sections.
+  if (m.summary_md?.trim()) out.push(m.summary_md.trim(), "");
+  if (m.tasks.length) {
+    out.push("## Görevler", "");
+    for (const t of m.tasks) out.push(`- [${t.done ? "x" : " "}] ${t.text}${t.assignee ? ` (${t.assignee})` : ""}`);
+    out.push("");
+  }
+  if (m.scratchpad_md.trim()) out.push("## Notlar", "", m.scratchpad_md.trim(), "");
+  if (segments.length) {
+    out.push("## Transkript", "");
+    for (const s of segments) out.push(`**${s.speaker_name}** [${formatClock(s.start_ms)}]: ${s.text}`, "");
+  }
+  return out.join("\n").trimEnd() + "\n";
+}
+
+function ExportButton(props: { m: MeetingDetail; segments: Segment[] }) {
+  const [done, setDone] = useState(false);
+  async function copy() {
+    const md = meetingMarkdown(props.m, props.segments);
+    await navigator.clipboard.writeText(md);
+    if (!isTauri) {
+      // In a browser also save it as a file.
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([md], { type: "text/markdown" }));
+      a.download = `${props.m.title.replace(/[\\/:*?"<>|]+/g, " ").trim() || "toplanti"}.md`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    }
+    setDone(true);
+    setTimeout(() => setDone(false), 1500);
+  }
+  return (
+    <Button size="sm" variant="ghost" onClick={() => copy().catch(() => {})} title="Özet, görevler, notlar ve transkript tek Markdown belgesi">
+      {done ? <CheckIcon /> : <CopyIcon />} {done ? "Kopyalandı" : "Markdown"}
+    </Button>
   );
 }
