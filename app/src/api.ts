@@ -20,6 +20,8 @@ export interface Speaker {
   named: boolean;
   clip_start_ms: number | null;
   clip_end_ms: number | null;
+  /** A name heard for this speaker in the meeting ("Ayşe, sen..."), while unnamed. */
+  suggested?: string | null;
 }
 
 export interface Task {

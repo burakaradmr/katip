@@ -722,7 +722,7 @@ function Speakers(props: { speakers: Speaker[]; segments: Segment[]; onNamed: ()
       )}
       <div className="flex flex-wrap gap-1.5">
       {props.speakers.map((s, i) => (
-        <div key={s.id} className="relative">
+        <div key={s.id} className="relative flex items-center gap-1">
           <button
             onClick={() => setOpen(open === s.id ? null : s.id)}
             className={cn(
@@ -740,6 +740,16 @@ function Speakers(props: { speakers: Speaker[]; segments: Segment[]; onNamed: ()
               </span>
             )}
           </button>
+          {s.suggested && (
+            <button
+              className="flex items-center gap-1 rounded-full border border-dashed px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              title={`Toplantıda "${s.suggested}" diye hitap edildi: bu adı ver`}
+              onClick={() => api.nameSpeaker(s.id, s.suggested!).then(props.onNamed)}
+            >
+              {s.suggested}?
+              <CheckIcon className="size-3" />
+            </button>
+          )}
           <AnimatePresence>
             {open === s.id && (
               <SpeakerPopover
@@ -761,7 +771,7 @@ function Speakers(props: { speakers: Speaker[]; segments: Segment[]; onNamed: ()
 }
 
 function SpeakerPopover(props: { speaker: Speaker; people: string[]; onDone: () => void; onClose: () => void }) {
-  const [name, setName] = useState(props.speaker.named ? props.speaker.name : "");
+  const [name, setName] = useState(props.speaker.named ? props.speaker.name : (props.speaker.suggested ?? ""));
   const [err, setErr] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const audio = useRef<HTMLAudioElement | null>(null);

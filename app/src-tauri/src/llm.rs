@@ -20,6 +20,15 @@ pub struct Notes {
     pub short_summary: String,
     pub summary_md: String,
     pub tasks: Vec<NoteTask>,
+    #[serde(default)]
+    pub speaker_names: Vec<SpeakerName>,
+}
+
+/// An unnamed speaker's name as heard in the meeting ("Ayşe, sen...").
+#[derive(Deserialize, Debug, PartialEq)]
+pub struct SpeakerName {
+    pub label: String,
+    pub name: String,
 }
 
 #[derive(Deserialize, Debug, PartialEq)]
@@ -62,9 +71,15 @@ pub fn notes_schema() -> serde_json::Value {
                 "properties": {"text": {"type": "string"}, "assignee": {"type": "string"}, "due": {"type": "string"}},
                 "required": ["text", "assignee", "due"],
                 "additionalProperties": false
+            }},
+            "speaker_names": {"type": "array", "items": {
+                "type": "object",
+                "properties": {"label": {"type": "string"}, "name": {"type": "string"}},
+                "required": ["label", "name"],
+                "additionalProperties": false
             }}
         },
-        "required": ["title", "short_summary", "summary_md", "tasks"],
+        "required": ["title", "short_summary", "summary_md", "tasks", "speaker_names"],
         "additionalProperties": false
     })
 }
@@ -109,6 +124,7 @@ pub fn notes_prompt(
          - short_summary: one sentence.\n\
          - summary_md: Markdown. {structure}\n\
          - tasks: concrete action items someone committed to or was asked to do. `assignee` is the person's name exactly as in the transcript, or \"\" if unclear. `due` is the deadline as YYYY-MM-DD when one was said (resolve words like \"yarın\", \"cuma\", \"haftaya\" from the meeting date, {meeting_date}), else \"\". No tasks invented.\n\
+         - speaker_names: for a speaker shown with a placeholder label (like \"Konuşmacı 2\") whose own name is clear from the conversation, because others address them by it or they introduce themselves: {{label, name}} with the label exactly as in the transcript and the name as said. Not when a name is only mentioned about someone else, and not when unsure; usually [].\n\
          Only use facts in the transcript. Names of speakers: {speakers}.\n\
          The scratchpad holds the user's own notes; use it to understand priorities but do not copy it verbatim.\n\n\
          <scratchpad>\n{scratchpad}\n</scratchpad>\n\n<transcript>\n{transcript}</transcript>",
@@ -328,6 +344,7 @@ fn demo_notes() -> Notes {
             NoteTask { text: "Bütçe rakamlarını cuma gününe kadar gönder".into(), assignee: "Sen".into(), due: String::new() },
             NoteTask { text: "Tasarım taslağını pazartesi paylaş".into(), assignee: String::new(), due: String::new() },
         ],
+        speaker_names: vec![],
     }
 }
 
@@ -378,5 +395,21 @@ mod tests {
         println!("{due:?}");
         assert!(due.iter().any(|(_, d)| *d == "2026-12-18"), "cuma -> Friday 18th");
         assert!(due.iter().any(|(_, d)| *d == "2026-12-22"), "haftaya salı -> Tuesday 22nd");
+    }
+
+    #[tokio::test]
+    #[ignore = "calls the Claude CLI (subscription)"]
+    async fn hears_speaker_names() {
+        let t = "[00:00] Konuşmacı 1: Merhaba Ayşe, hoş geldin. Mehmet bugün gelemedi.\n\
+                 [00:04] Konuşmacı 2: Teşekkürler. Mehmet'in raporunu ben getirdim.\n\
+                 [00:08] Konuşmacı 3: Ben de buradayım, rakamlara birlikte bakarız.\n\
+                 [00:12] Konuşmacı 1: Tamam Ayşe, raporu cumaya kadar gönderir misin?\n";
+        let names = ["Konuşmacı 1".into(), "Konuşmacı 2".into(), "Konuşmacı 3".into()];
+        let n = cli_notes(&notes_prompt(t, "", None, "tr", &names, "2026-12-17, Thursday")).await.unwrap();
+        println!("{:?}", n.speaker_names);
+        let got: Vec<_> = n.speaker_names.iter().map(|s| (s.label.as_str(), s.name.as_str())).collect();
+        assert!(got.contains(&("Konuşmacı 2", "Ayşe")), "addressed by name");
+        assert!(!got.iter().any(|(_, n)| n.contains("Mehmet")), "only talked about, not present");
+        assert!(!got.iter().any(|(l, _)| *l == "Konuşmacı 3"), "never named");
     }
 }

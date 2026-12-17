@@ -11,6 +11,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0003_brain.sql"),
     include_str!("../migrations/0004_voice.sql"),
     include_str!("../migrations/0005_task_due.sql"),
+    include_str!("../migrations/0006_speaker_suggestion.sql"),
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -61,6 +62,8 @@ pub struct Speaker {
     pub named: bool,
     pub clip_start_ms: Option<i64>,
     pub clip_end_ms: Option<i64>,
+    /// A name heard for this speaker in the meeting, while unnamed.
+    pub suggested: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -288,7 +291,7 @@ fn speaker_name(person: Option<String>, online: bool, channel: i64, label: i64) 
 
 pub fn speakers(conn: &Connection, meeting_id: &str) -> Result<Vec<Speaker>> {
     let mut st = conn.prepare(
-        "SELECT s.id, s.channel, s.label, p.name, s.clip_start_ms, s.clip_end_ms, m.source = 'online'
+        "SELECT s.id, s.channel, s.label, p.name, s.clip_start_ms, s.clip_end_ms, m.source = 'online', s.suggested_name
          FROM speakers s LEFT JOIN people p ON p.id = s.person_id JOIN meetings m ON m.id = s.meeting_id
          WHERE s.meeting_id = ?1 ORDER BY s.channel, s.label",
     )?;
@@ -303,6 +306,7 @@ pub fn speakers(conn: &Connection, meeting_id: &str) -> Result<Vec<Speaker>> {
             named,
             clip_start_ms: r.get(4)?,
             clip_end_ms: r.get(5)?,
+            suggested: if named { None } else { r.get(7)? },
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -538,6 +542,17 @@ pub fn local_date(conn: &Connection, ms: i64) -> Result<(String, i64)> {
         [ms],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?)
+}
+
+/// Keeps the notes step's names for this meeting's unnamed speakers, by their shown label.
+pub fn suggest_speaker_names(conn: &Connection, meeting_id: &str, names: &[(String, String)]) -> Result<()> {
+    conn.execute("UPDATE speakers SET suggested_name = NULL WHERE meeting_id = ?1", [meeting_id])?;
+    for s in speakers(conn, meeting_id)?.into_iter().filter(|s| !s.named) {
+        if let Some((_, name)) = names.iter().find(|(label, name)| *label == s.name && !name.trim().is_empty()) {
+            conn.execute("UPDATE speakers SET suggested_name = ?2 WHERE id = ?1", params![s.id, name.trim()])?;
+        }
+    }
+    Ok(())
 }
 
 pub fn save_notes(
@@ -1318,6 +1333,12 @@ mod tests {
         replace_transcript(&mut c, "p1", "mock", None, &[seg(0, 0, 0, 1000, "a"), seg(0, 1, 1000, 2000, "b")]).unwrap();
         let names: Vec<_> = speakers(&c, "p1").unwrap().into_iter().map(|s| s.name).collect();
         assert_eq!(names, ["Konuşmacı 1", "Konuşmacı 2"]);
+        // A name heard in the meeting is offered for the matching unnamed speaker only.
+        suggest_speaker_names(&c, "p1", &[("Konuşmacı 2".into(), "Ayşe".into()), ("Konuşmacı 9".into(), "Veli".into())]).unwrap();
+        let sp = speakers(&c, "p1").unwrap();
+        assert_eq!(sp.iter().map(|s| s.suggested.as_deref()).collect::<Vec<_>>(), [None, Some("Ayşe")]);
+        name_speaker(&c, &sp[1].id, "Ayşe").unwrap();
+        assert_eq!(speakers(&c, "p1").unwrap()[1].suggested, None, "a named speaker needs no suggestion");
         delete_meeting(&c, "p1").unwrap();
 
         // search without diacritics, prefix
