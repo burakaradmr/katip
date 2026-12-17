@@ -149,7 +149,10 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
         "list_chats" => ok(db::list_chats(&conn, arg::<Option<String>>(a, "meetingId")?.as_deref())?),
         "get_chat" => ok(db::chat_messages(&conn, &arg::<String>(a, "chatId")?)?),
         "delete_meeting" => {
-            if let Some(path) = db::delete_meeting(&conn, &arg::<String>(a, "id")?)? {
+            let id = arg::<String>(a, "id")?;
+            // A meeting moved in again later keeps its id: its old public link must not come back.
+            crate::accounts::set_shared(&srv.accounts.lock().unwrap(), &user.id, &id, false)?;
+            if let Some(path) = db::delete_meeting(&conn, &id)? {
                 // Only files inside the user's own folder.
                 if std::path::Path::new(&path).starts_with(&user.dir) {
                     let _ = std::fs::remove_file(path);

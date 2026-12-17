@@ -67,7 +67,7 @@ fn tools() -> Value {
 fn call(conn: &Connection, name: &str, a: &Value) -> anyhow::Result<String> {
     let id = || a["id"].as_str().ok_or_else(|| anyhow::anyhow!("id required"));
     Ok(match name {
-        "search_meetings" => serde_json::to_string(&db::list_meetings(conn, a["query"].as_str(), None, a["limit"].as_i64().unwrap_or(20))?)?,
+        "search_meetings" => serde_json::to_string(&db::list_meetings(conn, a["query"].as_str(), None, a["limit"].as_i64().unwrap_or(20).clamp(1, 100))?)?,
         "get_meeting" => serde_json::to_string(&db::get_meeting(conn, id()?)?.ok_or_else(|| anyhow::anyhow!("no such meeting"))?)?,
         "get_transcript" => db::transcript(conn, id()?)?
             .iter()
@@ -78,10 +78,12 @@ fn call(conn: &Connection, name: &str, a: &Value) -> anyhow::Result<String> {
         "add_task" => {
             let m = a["meeting_id"].as_str().ok_or_else(|| anyhow::anyhow!("meeting_id required"))?;
             anyhow::ensure!(db::get_meeting(conn, m)?.is_some(), "no such meeting");
+            let due = a["due"].as_str().filter(|d| !d.is_empty());
+            // Checked first: a task added before a rejected date would be added again on retry.
+            anyhow::ensure!(due.is_none() || db::valid_due(due).is_some(), "due must be YYYY-MM-DD");
             let task = db::add_task(conn, m, a["text"].as_str().unwrap_or_default())?;
-            if let Some(d) = a["due"].as_str().filter(|d| !d.is_empty()) {
-                anyhow::ensure!(db::valid_due(Some(d)).is_some(), "due must be YYYY-MM-DD");
-                db::set_task_due(conn, &task, Some(d))?;
+            if due.is_some() {
+                db::set_task_due(conn, &task, due)?;
             }
             task
         }
@@ -121,6 +123,8 @@ mod tests {
         assert_eq!(call("set_task_done", json!({ "id": task })), json!({ "content": [{ "type": "text", "text": "ok" }] }));
         assert_eq!(call("set_task_done", json!({ "id": "nope" }))["isError"], true);
         assert!(call("list_tasks", json!({}))["content"][0]["text"].as_str().unwrap() == "[]", "done tasks are hidden");
+        assert_eq!(call("add_task", json!({ "meeting_id": "m1", "text": "x", "due": "cuma" }))["isError"], true);
+        assert!(call("list_tasks", json!({}))["content"][0]["text"].as_str().unwrap() == "[]", "a rejected date adds nothing");
         let r = req("tools/call", json!({ "name": "search_meetings", "arguments": {} }));
         assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("m1"));
         let r = req("tools/call", json!({ "name": "get_meeting", "arguments": { "id": "nope" } }));

@@ -30,6 +30,7 @@ async fn check(app: &AppHandle, notified: &mut Option<String>) -> Result<()> {
         (Some(server), Some(token)) => reqwest::Client::new()
             .post(format!("{server}/api/rpc/all_tasks"))
             .bearer_auth(token)
+            .timeout(std::time::Duration::from_secs(20))
             .json(&serde_json::json!({ "includeDone": false }))
             .send()
             .await?
