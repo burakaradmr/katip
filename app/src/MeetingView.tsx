@@ -46,6 +46,7 @@ export function MeetingView(props: { id: string; find?: string; isRecording: boo
   const [segments, setSegments] = useState<Segment[]>([]);
   const [tab, setTab] = useState<Tab>(props.isRecording ? "scratchpad" : "summary");
   const [error, setError] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<{ msg: string; fn: () => Promise<unknown> } | null>(null);
   const wasRecording = useRef(props.isRecording);
   // Opened from a search that hits the transcript: show the transcript, once.
   const jumped = useRef("");
@@ -94,10 +95,11 @@ export function MeetingView(props: { id: string; find?: string; isRecording: boo
     }
   };
   // Rewriting the notes replaces the title, summary and every task: say so before it happens.
+  // An in-app question, not window.confirm: the macOS webview may not show that dialog.
   const rewrite = (fn: () => Promise<unknown>) => {
     const done = m?.tasks.filter((t) => t.done).length ?? 0;
     const msg = `Başlık, özet ve görevler yeniden yazılacak${done ? ` (tamamlanan ${done} görev dahil)` : ""}. Elle yaptığın değişiklikler kaybolur. Devam edilsin mi?`;
-    if (window.confirm(msg)) run(fn);
+    setConfirm({ msg, fn });
   };
 
   const processing = m.status !== "ready" && !props.isRecording;
@@ -137,6 +139,25 @@ export function MeetingView(props: { id: string; find?: string; isRecording: boo
           )}
           {!props.isRecording && <DeleteButton onConfirm={() => api.deleteMeeting(id).then(props.onDeleted)} />}
         </div>
+        {confirm && (
+          <div role="alertdialog" aria-label="Notlar yeniden yazılsın mı?" className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm">
+            <span className="min-w-0 flex-1">{confirm.msg}</span>
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() => {
+                const fn = confirm.fn;
+                setConfirm(null);
+                run(fn);
+              }}
+            >
+              Yeniden yaz
+            </Button>
+            <Button size="sm" variant="ghost" autoFocus onClick={() => setConfirm(null)}>
+              Vazgeç
+            </Button>
+          </div>
+        )}
       </FadeIn>
 
       <AnimatePresence>
