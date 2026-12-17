@@ -47,6 +47,7 @@ const DEVICE_COMMANDS = new Set([
   "switch_microphone",
   "show_main_window",
   "check_claude_cli",
+  "mcp_command",
   "list_vaults",
   "check_vault",
   "add_to_brain",

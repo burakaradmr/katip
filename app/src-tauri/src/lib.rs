@@ -3,6 +3,7 @@ mod control;
 mod db;
 mod detect;
 mod llm;
+pub mod mcp;
 mod pipeline;
 #[cfg_attr(any(not(windows), katip_cpal), path = "recorder_cpal.rs")]
 mod recorder;
@@ -79,6 +80,17 @@ async fn check_claude_cli() -> CmdResult<String> {
         .map_err(anyerr)?;
     let v: serde_json::Value = serde_json::from_str(&out).map_err(err)?;
     Ok(v["result"].as_str().unwrap_or_default().to_string())
+}
+
+/// The command that adds Katip's MCP server to Claude Code.
+#[tauri::command]
+fn mcp_command(state: State<AppState>) -> CmdResult<String> {
+    let exe = std::env::current_exe().map_err(err)?;
+    Ok(format!(
+        "claude mcp add katip -s user -- \"{}\" --mcp \"{}\"",
+        exe.display(),
+        state.data_dir.join("katip.db").display()
+    ))
 }
 
 #[tauri::command]
@@ -483,6 +495,7 @@ pub fn run() {
             save_settings,
             set_account,
             check_claude_cli,
+            mcp_command,
             list_microphones,
             start_recording,
             stop_recording,

@@ -1,0 +1,91 @@
+//! `katip --mcp <katip.db>`: a read-only MCP server over stdio, so Claude Desktop/Code can
+//! search meetings, read summaries, transcripts and tasks from the local library.
+use crate::db;
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+use std::path::Path;
+
+pub fn serve(db_path: &Path) -> anyhow::Result<()> {
+    let conn = db::open(db_path)?;
+    let mut out = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let Ok(msg) = serde_json::from_str::<Value>(&line?) else { continue };
+        if let Some(reply) = handle(&conn, &msg) {
+            writeln!(out, "{reply}")?;
+            out.flush()?;
+        }
+    }
+    Ok(())
+}
+
+/// One JSON-RPC message in, the reply out (None for notifications).
+pub fn handle(conn: &Connection, msg: &Value) -> Option<Value> {
+    let id = msg.get("id")?.clone();
+    let p = &msg["params"];
+    let result = match msg["method"].as_str().unwrap_or_default() {
+        "initialize" => json!({
+            "protocolVersion": p["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "katip", "version": env!("CARGO_PKG_VERSION") },
+        }),
+        "ping" => json!({}),
+        "tools/list" => json!({ "tools": tools() }),
+        "tools/call" => match call(conn, p["name"].as_str().unwrap_or_default(), &p["arguments"]) {
+            Ok(text) => json!({ "content": [{ "type": "text", "text": text }] }),
+            Err(e) => json!({ "content": [{ "type": "text", "text": format!("{e:#}") }], "isError": true }),
+        },
+        m => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("unknown method {m}") } })),
+    };
+    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+fn tools() -> Value {
+    let id = json!({ "type": "object", "properties": { "id": { "type": "string", "description": "Meeting id from search_meetings" } }, "required": ["id"] });
+    json!([
+        { "name": "search_meetings", "description": "List meetings, newest first. With query: full-text search in transcripts, titles and summaries.",
+          "inputSchema": { "type": "object", "properties": {
+              "query": { "type": "string" }, "limit": { "type": "integer", "default": 20 } } } },
+        { "name": "get_meeting", "description": "A meeting's summary (markdown), notes, speakers, tasks and tags.", "inputSchema": id },
+        { "name": "get_transcript", "description": "A meeting's full transcript, one line per segment: [mm:ss] Speaker: text", "inputSchema": id },
+        { "name": "list_tasks", "description": "Tasks from all meetings with their meeting title.",
+          "inputSchema": { "type": "object", "properties": { "include_done": { "type": "boolean", "default": false } } } },
+    ])
+}
+
+fn call(conn: &Connection, name: &str, a: &Value) -> anyhow::Result<String> {
+    let id = || a["id"].as_str().ok_or_else(|| anyhow::anyhow!("id required"));
+    Ok(match name {
+        "search_meetings" => serde_json::to_string(&db::list_meetings(conn, a["query"].as_str(), None, a["limit"].as_i64().unwrap_or(20))?)?,
+        "get_meeting" => serde_json::to_string(&db::get_meeting(conn, id()?)?.ok_or_else(|| anyhow::anyhow!("no such meeting"))?)?,
+        "get_transcript" => db::transcript(conn, id()?)?
+            .iter()
+            .map(|s| format!("[{:02}:{:02}] {}: {}", s.start_ms / 60_000, s.start_ms / 1000 % 60, s.speaker_name, s.text))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "list_tasks" => serde_json::to_string(&db::all_tasks(conn, a["include_done"].as_bool().unwrap_or(false))?)?,
+        _ => anyhow::bail!("unknown tool {name}"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speaks_mcp() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init(&conn).unwrap();
+        db::create_meeting(&conn, "m1", "online", "a.wav").unwrap();
+        let req = |method: &str, params: Value| handle(&conn, &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })).unwrap();
+
+        assert_eq!(req("initialize", json!({ "protocolVersion": "2025-06-18" }))["result"]["serverInfo"]["name"], "katip");
+        assert_eq!(req("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 4);
+        let r = req("tools/call", json!({ "name": "search_meetings", "arguments": {} }));
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("m1"));
+        let r = req("tools/call", json!({ "name": "get_meeting", "arguments": { "id": "nope" } }));
+        assert_eq!(r["result"]["isError"], true);
+        assert!(handle(&conn, &json!({ "method": "notifications/initialized" })).is_none());
+        assert_eq!(req("bogus", json!({}))["error"]["code"], -32601);
+    }
+}

@@ -93,6 +93,7 @@ export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   checkClaudeCli: () => invoke<string>("check_claude_cli"),
+  mcpCommand: () => invoke<string>("mcp_command"),
   listMicrophones: () => invoke<Device[]>("list_microphones"),
   startRecording: (source: "online" | "in_person") => invoke<string>("start_recording", { source }),
   stopRecording: () => invoke<string | null>("stop_recording"),

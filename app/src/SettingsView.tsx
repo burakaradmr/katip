@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { BrainIcon, CheckIcon, KeyRoundIcon, MicIcon, SparklesIcon, UserRoundIcon, XIcon } from "lucide-react";
+import { BrainIcon, CheckIcon, KeyRoundIcon, MicIcon, PlugIcon, SparklesIcon, UserRoundIcon, XIcon } from "lucide-react";
 import { getAccount, isTauri } from "@/bridge";
 import { AccountPanel } from "./AccountView";
 import { api, Device, Settings, SetupStatus, Vault } from "@/api";
@@ -188,6 +188,8 @@ export function SettingsView(props: { onSaved: () => void }) {
         </p>
       </Section>}
 
+      {isTauri && !remote && <ClaudeMcp />}
+
       {isTauri && <BrainSettings s={s} update={update} />}
 
       <div className="sticky bottom-4 z-10 flex items-center gap-3 rounded-xl border bg-background/80 p-2 shadow-lg backdrop-blur">
@@ -337,6 +339,33 @@ function BrainSettings(props: { s: Settings; update: (p: Partial<Settings>) => v
         onChange={(v) => update({ brain_auto: v })}
         label="Beyne ekleme modu: biten her toplantıyı kasaya otomatik ekle (demo kayıtlar hariç)"
       />
+    </Section>
+  );
+}
+
+/** Shows the command that lets Claude Code read this library (meetings, transcripts, tasks) over MCP. */
+function ClaudeMcp() {
+  const [cmd, setCmd] = useState("");
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    api.mcpCommand().then(setCmd).catch(() => {});
+  }, []);
+  return (
+    <Section icon={<PlugIcon />} title="Claude'a bağla (MCP)" description="Claude Code toplantılarını, dökümleri ve görevleri buradan okur. Komutu bir terminalde bir kez çalıştır." delay={0.12}>
+      <code className="block rounded-lg border bg-muted/50 p-2 font-mono text-xs break-all select-all">{cmd}</code>
+      <div>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={async () => {
+            await navigator.clipboard.writeText(cmd);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          }}
+        >
+          {copied ? "Kopyalandı" : "Kopyala"}
+        </Button>
+      </div>
     </Section>
   );
 }
