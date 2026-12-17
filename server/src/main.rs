@@ -142,18 +142,19 @@ fn unauthorized() -> ApiError {
     ApiError(StatusCode::UNAUTHORIZED, "oturum geçersiz, yeniden giriş yap".into())
 }
 
-/// Bearer token from the header, or `?token=` (EventSource cannot set headers).
-fn token<'a>(headers: &'a HeaderMap, query: &'a HashMap<String, String>) -> Option<&'a str> {
-    headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .or(query.get("token").map(String::as_str))
+/// Bearer token from the header. Only /api/events also takes `?token=` (EventSource cannot
+/// set headers): elsewhere a token in the URL would end up in proxy logs.
+fn token(headers: &HeaderMap) -> Option<&str> {
+    headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
 }
 
-fn auth(srv: &Server, headers: &HeaderMap, query: &HashMap<String, String>) -> Result<Arc<User>, ApiError> {
-    let t = token(headers, query).ok_or_else(unauthorized)?;
-    let (id, _) = accounts::session_user(&srv.accounts.lock().unwrap(), t)?.ok_or_else(unauthorized)?;
+fn auth(srv: &Server, headers: &HeaderMap) -> Result<Arc<User>, ApiError> {
+    session(srv, token(headers), "app")
+}
+
+fn session(srv: &Server, token: Option<&str>, kind: &str) -> Result<Arc<User>, ApiError> {
+    let t = token.ok_or_else(unauthorized)?;
+    let (id, _) = accounts::session_user(&srv.accounts.lock().unwrap(), t, kind)?.ok_or_else(unauthorized)?;
     Ok(srv.user(&id)?)
 }
 
@@ -175,7 +176,7 @@ async fn register(State(srv): State<Srv>, Json(c): Json<Credentials>) -> Result<
         return Err(ApiError(StatusCode::FORBIDDEN, "kayıt için davet kodu gerekli".into()));
     }
     let id = accounts::register(&conn, &c.email, &c.password)?;
-    let token = accounts::new_session(&conn, &id)?;
+    let token = accounts::new_session(&conn, &id, "app")?;
     Ok(Json(json!({ "token": token, "email": c.email.trim() })))
 }
 
@@ -183,18 +184,18 @@ async fn login(State(srv): State<Srv>, Json(c): Json<Credentials>) -> Result<Jso
     // shortcut: no rate limit on login; add one (or fail2ban on the proxy log) if this is exposed widely.
     let conn = srv.accounts.lock().unwrap();
     let id = accounts::login(&conn, &c.email, &c.password).map_err(|e| ApiError(StatusCode::UNAUTHORIZED, format!("{e:#}")))?;
-    let token = accounts::new_session(&conn, &id)?;
+    let token = accounts::new_session(&conn, &id, "app")?;
     Ok(Json(json!({ "token": token, "email": c.email.trim() })))
 }
 
-async fn me(State(srv): State<Srv>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>, ApiError> {
-    let t = token(&headers, &q).ok_or_else(unauthorized)?;
-    let (_, email) = accounts::session_user(&srv.accounts.lock().unwrap(), t)?.ok_or_else(unauthorized)?;
+async fn me(State(srv): State<Srv>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    let t = token(&headers).ok_or_else(unauthorized)?;
+    let (_, email) = accounts::session_user(&srv.accounts.lock().unwrap(), t, "app")?.ok_or_else(unauthorized)?;
     Ok(Json(json!({ "email": email })))
 }
 
-async fn logout(State(srv): State<Srv>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>, ApiError> {
-    if let Some(t) = token(&headers, &q) {
+async fn logout(State(srv): State<Srv>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    if let Some(t) = token(&headers) {
         accounts::logout(&srv.accounts.lock().unwrap(), t)?;
     }
     Ok(Json(json!(null)))
@@ -216,15 +217,16 @@ async fn share(State(srv): State<Srv>, Path(token): Path<String>) -> Result<Json
     })))
 }
 
-/// A token for Claude's MCP connection: its own session, so signing out of the app does not cut it.
-async fn mcp_token(State(srv): State<Srv>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>, ApiError> {
-    let user = auth(&srv, &headers, &q)?;
-    Ok(Json(json!(accounts::new_session(&srv.accounts.lock().unwrap(), &user.id)?)))
+/// A key for Claude's MCP connection: its own session, so signing out of the app does not cut
+/// it, and good only at /api/mcp. Ended with the revoke_mcp command.
+async fn mcp_token(State(srv): State<Srv>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    let user = auth(&srv, &headers)?;
+    Ok(Json(json!(accounts::new_session(&srv.accounts.lock().unwrap(), &user.id, "mcp")?)))
 }
 
 /// MCP over Streamable HTTP: one JSON-RPC message per POST, answered with plain JSON.
-async fn mcp_http(State(srv): State<Srv>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>, Json(msg): Json<Value>) -> Result<Response, ApiError> {
-    let user = auth(&srv, &headers, &q)?;
+async fn mcp_http(State(srv): State<Srv>, headers: HeaderMap, Json(msg): Json<Value>) -> Result<Response, ApiError> {
+    let user = session(&srv, token(&headers), "mcp")?;
     user.db.clear_poison();
     let reply = mcp::handle(&user.db.lock().unwrap(), &msg);
     if matches!(msg["params"]["name"].as_str(), Some("add_task" | "set_task_done" | "set_task_due")) {
@@ -240,10 +242,9 @@ async fn rpc_handler(
     State(srv): State<Srv>,
     Path(cmd): Path<String>,
     headers: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
     args: Option<Json<Value>>,
 ) -> Result<Response, ApiError> {
-    let user = auth(&srv, &headers, &q)?;
+    let user = auth(&srv, &headers)?;
     let args = args.map(|Json(v)| v).unwrap_or(Value::Null);
     rpc::call(&srv, &user, &cmd, &args).await
 }
@@ -256,7 +257,7 @@ async fn upload(
     Query(q): Query<HashMap<String, String>>,
     body: Body,
 ) -> Result<Json<Value>, ApiError> {
-    let user = auth(&srv, &headers, &q)?;
+    let user = auth(&srv, &headers)?;
     let source = match q.get("source").map(String::as_str) {
         Some("online") => "online",
         _ => "in_person",
@@ -338,7 +339,7 @@ async fn import_audio(
     Query(q): Query<HashMap<String, String>>,
     body: Body,
 ) -> Result<Json<Value>, ApiError> {
-    let user = auth(&srv, &headers, &q)?;
+    let user = auth(&srv, &headers)?;
     let id = q.get("id").cloned().unwrap_or_default();
     let path: String = user
         .db
@@ -396,7 +397,7 @@ async fn events(
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Sse<impl Stream<Item = Result<sse::Event, std::convert::Infallible>>>, ApiError> {
-    let user = auth(&srv, &headers, &q)?;
+    let user = session(&srv, token(&headers).or(q.get("token").map(String::as_str)), "app")?;
     let rx = tokio_stream::wrappers::BroadcastStream::new(srv.events.subscribe());
     let stream = rx.filter_map(move |e| {
         let uid = user.id.clone();

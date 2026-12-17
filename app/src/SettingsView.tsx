@@ -348,6 +348,7 @@ function BrainSettings(props: { s: Settings; update: (p: Partial<Settings>) => v
 function ClaudeMcp({ remote }: { remote: boolean }) {
   const [cmd, setCmd] = useState("");
   const [copied, setCopied] = useState(false);
+  const [revoked, setRevoked] = useState<number | null>(null);
   useEffect(() => {
     if (!remote) api.mcpCommand().then(setCmd).catch(() => {});
   }, [remote]);
@@ -385,6 +386,22 @@ function ClaudeMcp({ remote }: { remote: boolean }) {
           {copied ? "Kopyalandı" : "Kopyala"}
         </Button>
       </div>
+      {remote && (
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="text-muted-foreground"
+            onClick={async () => {
+              setRevoked(await http<number>("/api/rpc/revoke_mcp", { method: "POST" }));
+              setCmd("");
+            }}
+          >
+            Tüm anahtarları iptal et
+          </Button>
+          {revoked !== null && <span className="text-xs text-muted-foreground">{revoked} anahtar iptal edildi.</span>}
+        </div>
+      )}
     </Section>
   );
 }

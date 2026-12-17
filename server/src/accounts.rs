@@ -25,6 +25,11 @@ pub fn open(path: &std::path::Path) -> Result<Connection> {
            created_at INTEGER NOT NULL,
            UNIQUE (user_id, meeting_id));",
     )?;
+    // 'app': the app's own sign-in; 'mcp': a key for Claude, good only at /api/mcp.
+    let has_kind: bool = conn.query_row("SELECT count(*) FROM pragma_table_info('sessions') WHERE name = 'kind'", [], |r| r.get(0))?;
+    if !has_kind {
+        conn.execute_batch("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'app'")?;
+    }
     Ok(conn)
 }
 
@@ -78,24 +83,29 @@ pub fn login(conn: &Connection, email: &str, pw: &str) -> Result<String> {
     Ok(id)
 }
 
-pub fn new_session(conn: &Connection, user_id: &str) -> Result<String> {
+pub fn new_session(conn: &Connection, user_id: &str, kind: &str) -> Result<String> {
     let token = hex::encode(rand::random::<[u8; 32]>());
     conn.execute(
-        "INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?1, ?2, ?3)",
-        params![token_hash(&token), user_id, now_ms()],
+        "INSERT INTO sessions (token_hash, user_id, created_at, kind) VALUES (?1, ?2, ?3, ?4)",
+        params![token_hash(&token), user_id, now_ms(), kind],
     )?;
     Ok(token)
 }
 
-/// (user id, email) for a live session token.
-pub fn session_user(conn: &Connection, token: &str) -> Result<Option<(String, String)>> {
+/// (user id, email) for a live session token of this kind.
+pub fn session_user(conn: &Connection, token: &str, kind: &str) -> Result<Option<(String, String)>> {
     Ok(conn
         .query_row(
-            "SELECT u.id, u.email FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1",
-            [token_hash(token)],
+            "SELECT u.id, u.email FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1 AND s.kind = ?2",
+            params![token_hash(token), kind],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?)
+}
+
+/// Ends every MCP key of a user; returns how many there were.
+pub fn revoke_mcp(conn: &Connection, user_id: &str) -> Result<usize> {
+    Ok(conn.execute("DELETE FROM sessions WHERE user_id = ?1 AND kind = 'mcp'", [user_id])?)
 }
 
 pub fn logout(conn: &Connection, token: &str) -> Result<()> {
@@ -149,11 +159,18 @@ mod tests {
         assert!(register(&conn, "a@B.c", "baska-sifre").is_err(), "email is case-insensitive");
         assert!(login(&conn, "a@b.c", "yanlis-sifre").is_err());
         assert_eq!(login(&conn, " a@b.c ", "dogru-sifre").unwrap(), id);
-        let t = new_session(&conn, &id).unwrap();
-        assert_eq!(session_user(&conn, &t).unwrap().unwrap().0, id);
-        assert!(session_user(&conn, "baska").unwrap().is_none());
+        let t = new_session(&conn, &id, "app").unwrap();
+        assert_eq!(session_user(&conn, &t, "app").unwrap().unwrap().0, id);
+        assert!(session_user(&conn, "baska", "app").unwrap().is_none());
         logout(&conn, &t).unwrap();
-        assert!(session_user(&conn, &t).unwrap().is_none());
+        assert!(session_user(&conn, &t, "app").unwrap().is_none());
+
+        let k = new_session(&conn, &id, "mcp").unwrap();
+        assert!(session_user(&conn, &k, "app").unwrap().is_none(), "an MCP key is not an app session");
+        assert_eq!(session_user(&conn, &k, "mcp").unwrap().unwrap().0, id);
+        assert_eq!(revoke_mcp(&conn, &id).unwrap(), 1);
+        assert!(session_user(&conn, &k, "mcp").unwrap().is_none());
+        open(&dir.join("a.db")).unwrap(); // reopening an existing database migrates nothing twice
 
         let s = set_shared(&conn, &id, "m1", true).unwrap().unwrap();
         assert_eq!(set_shared(&conn, &id, "m1", true).unwrap().unwrap(), s, "sharing again keeps the link");
