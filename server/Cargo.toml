@@ -24,6 +24,7 @@ uuid = { version = "1.29.3", features = ["v7"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+tower = { version = "0.5", features = ["util"] }
 
 [features]
 # Speaker fingerprints with sherpa-onnx (downloads its prebuilt libraries at build time).

@@ -471,11 +471,7 @@ fn resume(srv: &Server) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    let data = PathBuf::from(std::env::var("KATIP_DATA").unwrap_or_else(|_| "data".into()));
-    let web = PathBuf::from(std::env::var("KATIP_WEB").unwrap_or_else(|_| "web".into()));
-    let addr = std::env::var("KATIP_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
+fn new_server(data: PathBuf, invite: Option<String>) -> anyhow::Result<(Srv, mpsc::UnboundedReceiver<(Arc<User>, String)>)> {
     std::fs::create_dir_all(&data)?;
     let (queue, rx) = mpsc::unbounded_channel();
     let srv = Arc::new(Server {
@@ -484,21 +480,22 @@ async fn main() -> anyhow::Result<()> {
         users: Mutex::new(HashMap::new()),
         events: broadcast::channel(256).0,
         queue,
-        invite: std::env::var("KATIP_INVITE").ok().filter(|s| !s.trim().is_empty()),
+        invite,
         #[cfg(feature = "voice")]
         voice: match std::env::var("KATIP_VOICE_MODEL") {
             Ok(m) => Some(voice::Extractor::load(&m)?),
             Err(_) => None,
         },
     });
-    spawn_worker(srv.clone(), rx);
-    resume(&srv)?;
+    Ok((srv, rx))
+}
 
+fn router(srv: Srv, web: &std::path::Path) -> Router {
     let cors = tower_http::cors::CorsLayer::new()
         .allow_origin(tower_http::cors::Any)
         .allow_methods(tower_http::cors::Any)
         .allow_headers(tower_http::cors::Any);
-    let app = Router::new()
+    Router::new()
         .route("/api/auth/register", post(register))
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
@@ -512,10 +509,75 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/events", get(events))
         .route("/api/audio/{id}", get(audio))
         .layer(cors)
-        .fallback_service(ServeDir::new(&web).fallback(ServeFile::new(web.join("index.html"))))
-        .with_state(srv);
+        .fallback_service(ServeDir::new(web).fallback(ServeFile::new(web.join("index.html"))))
+        .with_state(srv)
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let data = PathBuf::from(std::env::var("KATIP_DATA").unwrap_or_else(|_| "data".into()));
+    let web = PathBuf::from(std::env::var("KATIP_WEB").unwrap_or_else(|_| "web".into()));
+    let addr = std::env::var("KATIP_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
+    let (srv, rx) = new_server(data, std::env::var("KATIP_INVITE").ok().filter(|s| !s.trim().is_empty()))?;
+    spawn_worker(srv.clone(), rx);
+    resume(&srv)?;
+    let app = router(srv, &web);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     println!("katip-server listening on {addr}");
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    async fn call(app: &Router, method: &str, uri: &str, bearer: Option<&str>, body: Value) -> (StatusCode, Value) {
+        let mut req = axum::http::Request::builder().method(method).uri(uri).header("content-type", "application/json");
+        if let Some(t) = bearer {
+            req = req.header("authorization", format!("Bearer {t}"));
+        }
+        let res = app.clone().oneshot(req.body(Body::from(body.to_string())).unwrap()).await.unwrap();
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn tokens_scopes_and_isolation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (srv, _rx) = new_server(dir.path().to_path_buf(), Some("davet".into())).unwrap();
+        let app = router(srv, dir.path());
+        let reg = |email: &str| json!({ "email": email, "password": "testtest123", "invite": "davet" });
+        let (st, a) = call(&app, "POST", "/api/auth/register", None, reg("a@x.local")).await;
+        assert_eq!(st, StatusCode::OK);
+        let a = a["token"].as_str().unwrap().to_string();
+        let b = call(&app, "POST", "/api/auth/register", None, reg("b@x.local")).await.1["token"].as_str().unwrap().to_string();
+
+        // An MCP key works only at /api/mcp; an app session not there.
+        let key = call(&app, "POST", "/api/auth/mcp_token", Some(&a), Value::Null).await.1.as_str().unwrap().to_string();
+        let tools = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        assert_eq!(call(&app, "POST", "/api/mcp", Some(&key), tools.clone()).await.0, StatusCode::OK);
+        assert_eq!(call(&app, "POST", "/api/mcp", Some(&a), tools.clone()).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(call(&app, "POST", "/api/rpc/list_meetings", Some(&key), json!({})).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(call(&app, "POST", "/api/auth/mcp_token", Some(&key), Value::Null).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(call(&app, "POST", "/api/rpc/list_meetings", Some(&a), json!({})).await.0, StatusCode::OK);
+        // A token in the URL is not accepted outside events and audio.
+        assert_eq!(call(&app, "POST", &format!("/api/rpc/list_meetings?token={a}"), None, json!({})).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(call(&app, "POST", "/api/rpc/revoke_mcp", Some(&a), json!({})).await.1, json!(1));
+        assert_eq!(call(&app, "POST", "/api/mcp", Some(&key), tools).await.0, StatusCode::UNAUTHORIZED);
+
+        // Uploads take only audio formats.
+        assert_eq!(call(&app, "POST", "/api/upload?ext=m3u8", Some(&a), Value::Null).await.0, StatusCode::BAD_REQUEST);
+
+        // A meeting of A: B cannot reach its audio; a deleted meeting's share link is gone.
+        let id = call(&app, "POST", "/api/rpc/start_recording", Some(&a), json!({})).await.1.as_str().unwrap().to_string();
+        assert_eq!(call(&app, "GET", &format!("/api/audio/{id}?token={b}"), None, Value::Null).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(&app, "GET", &format!("/api/audio/{id}"), None, Value::Null).await.0, StatusCode::UNAUTHORIZED);
+        let share = call(&app, "POST", "/api/rpc/share_meeting", Some(&a), json!({ "id": id, "on": true })).await.1.as_str().unwrap().to_string();
+        assert_eq!(call(&app, "GET", &format!("/api/share/{share}"), None, Value::Null).await.0, StatusCode::OK);
+        call(&app, "POST", "/api/rpc/delete_meeting", Some(&a), json!({ "id": id })).await;
+        assert_eq!(call(&app, "GET", &format!("/api/share/{share}"), None, Value::Null).await.0, StatusCode::NOT_FOUND);
+    }
 }
