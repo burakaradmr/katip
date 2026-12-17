@@ -207,6 +207,8 @@ impl Recording {
                 let mut mixer = Mixer::default();
                 let (mut last_flush, mut last_level) = (Instant::now(), Instant::now());
                 let (mut peak_mic, mut peak_sys) = (0f32, 0f32);
+                // Any early exit (mic unplugged, disk full) still finalizes the WAV below.
+                let r = (|| -> Result<()> {
                 while !stop2.load(Ordering::Relaxed) {
                     if let Some(id) = switch2.lock().unwrap().take() {
                         let _ = mic.client.stop_stream();
@@ -237,12 +239,15 @@ impl Recording {
                         last_level = Instant::now();
                     }
                 }
+                Ok(())
+                })();
                 let _ = mic.client.stop_stream();
                 if let Some(lb) = &loopback {
                     let _ = lb.client.stop_stream();
                 }
-                wav.finish()?;
-                Ok(())
+                let finished = wav.finish();
+                r?;
+                Ok(finished?)
             })?;
         ready_rx.recv().context("kayıt başlatılamadı")??;
         Ok(Self {
@@ -257,6 +262,11 @@ impl Recording {
         *self.switch_mic.lock().unwrap() = Some(id);
     }
 
+    /// The capture thread ended on its own (an error); `stop` returns why.
+    pub fn died(&self) -> bool {
+        self.handle.as_ref().is_some_and(|h| h.is_finished())
+    }
+
     /// Stops capture and finalizes the WAV.
     pub fn stop(mut self) -> Result<()> {
         self.stop.store(true, Ordering::Relaxed);
@@ -265,6 +275,13 @@ impl Recording {
             Some(Err(_)) => Err(anyhow!("kayıt iş parçacığı çöktü")),
             None => Ok(()),
         }
+    }
+}
+
+/// A recording dropped without `stop` (an error right after starting) must not keep the mic open.
+impl Drop for Recording {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 

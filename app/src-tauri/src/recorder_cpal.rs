@@ -75,7 +75,8 @@ impl Resampler {
     }
 }
 
-fn open_mic(id: Option<&str>, tx: mpsc::Sender<Vec<f32>>) -> Result<(cpal::Stream, u32)> {
+/// `dead` is set when the device goes away (unplugged), which ends the recording.
+fn open_mic(id: Option<&str>, tx: mpsc::Sender<Vec<f32>>, dead: Arc<AtomicBool>) -> Result<(cpal::Stream, u32)> {
     let host = cpal::default_host();
     let dev = match id {
         Some(id) => host.input_devices()?.find(|d| device_name(d) == id),
@@ -87,7 +88,12 @@ fn open_mic(id: Option<&str>, tx: mpsc::Sender<Vec<f32>>) -> Result<(cpal::Strea
     let channels = config.channels() as usize;
     let rate = config.sample_rate();
     let sc: cpal::StreamConfig = config.config();
-    let err = |e| eprintln!("mikrofon: {e}");
+    let err = move |e: cpal::Error| {
+        eprintln!("mikrofon: {e}");
+        if matches!(e.kind(), cpal::ErrorKind::DeviceNotAvailable) {
+            dead.store(true, Ordering::Relaxed);
+        }
+    };
     // Down-mix to mono f32 in the callback; resampling happens on the recorder thread.
     let stream = match config.sample_format() {
         cpal::SampleFormat::F32 => dev.build_input_stream(
@@ -138,7 +144,8 @@ impl Recording {
         let handle = std::thread::Builder::new().name("recorder".into()).spawn(move || {
             // The cpal stream is not Send: it lives and dies on this thread.
             let (tx, rx) = mpsc::channel::<Vec<f32>>();
-            let (mut stream, rate) = match open_mic(mic_id.as_deref(), tx.clone()) {
+            let dead = Arc::new(AtomicBool::new(false));
+            let (mut stream, rate) = match open_mic(mic_id.as_deref(), tx.clone(), dead.clone()) {
                 Ok(s) => s,
                 Err(e) => {
                     let msg = format!("{e:#}");
@@ -157,10 +164,15 @@ impl Recording {
             let _ = ready_tx.send(Ok(()));
             let (mut last_flush, mut last_level, mut peak) = (Instant::now(), Instant::now(), 0f32);
             let mut mono = Vec::new();
+            // Any early exit (mic unplugged, disk full) still finalizes the WAV below.
+            let r = (|| -> Result<()> {
             while !stop2.load(Ordering::Relaxed) {
+                if dead.load(Ordering::Relaxed) {
+                    return Err(anyhow!("mikrofon bağlantısı koptu"));
+                }
                 if let Some(id) = switch2.lock().unwrap().take() {
-                    drop(stream);
-                    let (s, r) = open_mic(Some(&id), tx.clone()).or_else(|_| open_mic(None, tx.clone()))?;
+                    let _ = stream.pause(); // replaced below; the closure holds it by reference
+                    let (s, r) = open_mic(Some(&id), tx.clone(), dead.clone()).or_else(|_| open_mic(None, tx.clone(), dead.clone()))?;
                     stream = s;
                     resampler = Resampler::new(r);
                 }
@@ -184,9 +196,12 @@ impl Recording {
                     last_level = Instant::now();
                 }
             }
-            drop(stream);
-            wav.finish()?;
             Ok(())
+            })();
+            drop(stream);
+            let finished = wav.finish();
+            r?;
+            Ok(finished?)
         })?;
         ready_rx.recv().context("kayıt başlatılamadı")??;
         Ok(Self { stop, switch_mic, handle: Some(handle), started: Instant::now() })
@@ -196,6 +211,11 @@ impl Recording {
         *self.switch_mic.lock().unwrap() = Some(id);
     }
 
+    /// The capture thread ended on its own (an error); `stop` returns why.
+    pub fn died(&self) -> bool {
+        self.handle.as_ref().is_some_and(|h| h.is_finished())
+    }
+
     pub fn stop(mut self) -> Result<()> {
         self.stop.store(true, Ordering::Relaxed);
         match self.handle.take().map(|h| h.join()) {
@@ -203,6 +223,13 @@ impl Recording {
             Some(Err(_)) => Err(anyhow!("kayıt iş parçacığı çöktü")),
             None => Ok(()),
         }
+    }
+}
+
+/// A recording dropped without `stop` (an error right after starting) must not keep the mic open.
+impl Drop for Recording {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 

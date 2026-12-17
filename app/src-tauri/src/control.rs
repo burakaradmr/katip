@@ -54,7 +54,25 @@ pub fn start(app: &AppHandle, source: &str) -> Result<String> {
     crate::detect::close_prompt(app);
     show_pill(app);
     update_tray(app, true);
+    watch(app.clone(), id.clone());
     Ok(id)
+}
+
+/// The capture thread can end mid-meeting (mic unplugged, disk full): stop the recording
+/// the normal way, so what was captured gets processed, and say why.
+fn watch(app: AppHandle, id: String) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let died = match app.state::<AppState>().recording.lock().unwrap().as_ref() {
+            Some(a) if a.meeting_id == id => a.recording.died(),
+            _ => return,
+        };
+        if died {
+            let why = stop(&app).err().map(|e| format!("{e:#}")).unwrap_or_default();
+            let _ = app.emit("app:error", format!("Kayıt durdu ({why}). O ana kadar kaydedilen işleniyor."));
+            return;
+        }
+    });
 }
 
 pub fn stop(app: &AppHandle) -> Result<Option<String>> {
