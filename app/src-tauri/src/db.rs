@@ -560,6 +560,35 @@ pub fn people_overview(conn: &Connection) -> Result<Vec<PersonRow>> {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// Renames a person. To a name someone else already has, it merges them: speakers and tasks
+/// move to that person and the duplicate goes (with its voiceprint). Returns the kept id.
+pub fn rename_person(conn: &mut Connection, from: &str, to: &str) -> Result<String> {
+    let to = to.trim();
+    anyhow::ensure!(!to.is_empty(), "isim boş olamaz");
+    let tx = conn.transaction()?;
+    let src: String = tx
+        .query_row("SELECT id FROM people WHERE name = ?1 COLLATE NOCASE", [from.trim()], |r| r.get(0))
+        .optional()?
+        .context("kişi bulunamadı")?;
+    let dst: Option<String> = tx
+        .query_row("SELECT id FROM people WHERE name = ?1 COLLATE NOCASE AND id <> ?2", [to, src.as_str()], |r| r.get(0))
+        .optional()?;
+    let kept = match dst {
+        None => {
+            tx.execute("UPDATE people SET name = ?2, updated_at = ?3 WHERE id = ?1", params![src, to, now_ms()])?;
+            src
+        }
+        Some(dst) => {
+            tx.execute("UPDATE speakers SET person_id = ?2 WHERE person_id = ?1", [&src, &dst])?;
+            tx.execute("UPDATE tasks SET assignee_id = ?2 WHERE assignee_id = ?1", [&src, &dst])?;
+            tx.execute("DELETE FROM people WHERE id = ?1", [&src])?;
+            dst
+        }
+    };
+    tx.commit()?;
+    Ok(kept)
+}
+
 /// The meetings a person spoke in, newest first.
 pub fn person_meetings(conn: &Connection, name: &str) -> Result<Vec<MeetingRow>> {
     let mut st = conn.prepare(
@@ -1643,5 +1672,27 @@ mod tests {
     fn fts_query_is_safe() {
         assert_eq!(fts_query(r#"bütçe "ne" OR"#), r#""bütçe"* "ne"* "OR"*"#);
     }
-}
 
+    #[test]
+    fn rename_and_merge_people() {
+        let mut c = Connection::open_in_memory().unwrap();
+        init(&c).unwrap();
+        create_meeting(&c, "m1", "online", "x.wav").unwrap();
+        replace_transcript(&mut c, "m1", "mock", None, &[seg(0, 0, 0, 1000, "a"), seg(1, 0, 1000, 2000, "b")]).unwrap();
+        let sp = speakers(&c, "m1").unwrap();
+        name_speaker(&c, &sp[0].id, "Ayşe").unwrap();
+        name_speaker(&c, &sp[1].id, "Ali").unwrap();
+        save_notes(&mut c, "m1", "T", "k", "## Özet", &[NewTask { text: "Ali'nin işi".into(), assignee: Some("Ali".into()), due: None }]).unwrap();
+
+        rename_person(&mut c, "Ayşe", "Ayşe Y.").unwrap();
+        assert!(person_meetings(&c, "Ayşe").unwrap().is_empty());
+        assert_eq!(person_meetings(&c, "Ayşe Y.").unwrap().len(), 1);
+        // To a name that exists: Ali's speaker and task move to Ayşe Y., Ali is gone.
+        rename_person(&mut c, "Ali", "ayşe y.").unwrap();
+        let ov = people_overview(&c).unwrap();
+        assert_eq!(ov.len(), 1);
+        assert_eq!((ov[0].name.as_str(), ov[0].meetings, ov[0].open_tasks), ("Ayşe Y.", 1, 1));
+        assert!(rename_person(&mut c, "Yok", "X").is_err());
+        assert!(rename_person(&mut c, "Ayşe Y.", " ").is_err());
+    }
+}

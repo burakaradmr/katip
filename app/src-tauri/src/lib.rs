@@ -198,6 +198,11 @@ fn people_overview(state: State<AppState>) -> CmdResult<Vec<db::PersonRow>> {
 }
 
 #[tauri::command]
+fn rename_person(state: State<AppState>, from: String, to: String) -> CmdResult<()> {
+    db::rename_person(&mut state.db.lock().unwrap(), &from, &to).map(|_| ()).map_err(anyerr)
+}
+
+#[tauri::command]
 fn person_meetings(state: State<AppState>, name: String) -> CmdResult<Vec<db::MeetingRow>> {
     db::person_meetings(&state.db.lock().unwrap(), &name).map_err(anyerr)
 }
@@ -543,6 +548,7 @@ pub fn run() {
             list_people,
             people_overview,
             person_meetings,
+            rename_person,
             update_meeting,
             set_task_done,
             add_task,

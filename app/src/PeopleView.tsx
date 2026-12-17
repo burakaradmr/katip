@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeftIcon, ContactRoundIcon, SparklesIcon } from "lucide-react";
+import { ArrowLeftIcon, ContactRoundIcon, PencilIcon, SparklesIcon } from "lucide-react";
 import { api, formatClock, formatDate, MeetingRow, PersonRow, TaskWithMeeting } from "@/api";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -19,7 +19,22 @@ export function PeopleView(props: { onOpenMeeting: (id: string) => void; onAsk: 
     api.peopleOverview().then(setPeople, () => setPeople([]));
   }, [sel]);
 
-  if (sel) return <Person name={sel} onBack={() => setSel(null)} onOpenMeeting={props.onOpenMeeting} onAsk={props.onAsk} onChanged={props.onChanged} />;
+  if (sel)
+    return (
+      <Person
+        name={sel}
+        onBack={() => setSel(null)}
+        onRenamed={async (to) => {
+          // Merged into an existing person: show their name as stored, not as typed.
+          const all = await api.peopleOverview().catch(() => []);
+          setSel(all.find((p) => p.name.toLocaleLowerCase("tr") === to.toLocaleLowerCase("tr"))?.name ?? to);
+          props.onChanged();
+        }}
+        onOpenMeeting={props.onOpenMeeting}
+        onAsk={props.onAsk}
+        onChanged={props.onChanged}
+      />
+    );
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
       <PageTitle title="Kişiler" description="Toplantılarda isim verdiğin herkes." />
@@ -51,8 +66,25 @@ export function PeopleView(props: { onOpenMeeting: (id: string) => void; onAsk: 
   );
 }
 
-function Person(props: { name: string; onBack: () => void; onOpenMeeting: (id: string) => void; onAsk: (question: string) => void; onChanged: () => void }) {
+function Person(props: {
+  name: string;
+  onBack: () => void;
+  onRenamed: (to: string) => void;
+  onOpenMeeting: (id: string) => void;
+  onAsk: (question: string) => void;
+  onChanged: () => void;
+}) {
   const [meetings, setMeetings] = useState<MeetingRow[]>([]);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  async function rename() {
+    const to = editing?.trim();
+    setEditing(null);
+    if (!to || to === props.name) return;
+    setError(null);
+    // An existing name merges the two (meetings, tasks and voice go to that person).
+    await api.renamePerson(props.name, to).then(() => props.onRenamed(to), (e) => setError(String(e)));
+  }
   const [tasks, setTasks] = useState<TaskWithMeeting[]>([]);
   const load = () => {
     api.personMeetings(props.name).then(setMeetings, () => {});
@@ -67,12 +99,30 @@ function Person(props: { name: string; onBack: () => void; onOpenMeeting: (id: s
           <ArrowLeftIcon />
         </Button>
         <Initial name={props.name} />
-        <h1 className="flex-1 font-heading text-xl font-semibold tracking-tight">{props.name}</h1>
+        {editing !== null ? (
+          <input
+            autoFocus
+            aria-label="Yeni ad"
+            className="min-w-0 flex-1 bg-transparent font-heading text-xl font-semibold tracking-tight outline-none"
+            value={editing}
+            onChange={(e) => setEditing(e.target.value)}
+            onBlur={rename}
+            onKeyDown={(e) => (e.key === "Enter" ? e.currentTarget.blur() : e.key === "Escape" && setEditing(null))}
+          />
+        ) : (
+          <h1 className="flex min-w-0 flex-1 items-center gap-1 font-heading text-xl font-semibold tracking-tight">
+            <span className="truncate">{props.name}</span>
+            <Button size="icon-sm" variant="ghost" title="Adını değiştir (var olan bir adla birleştirir)" aria-label="Adını değiştir" onClick={() => setEditing(props.name)}>
+              <PencilIcon />
+            </Button>
+          </h1>
+        )}
         <Button size="sm" variant="outline" onClick={() => props.onAsk(`${props.name} ile en son neler konuştuk? Ondan beklenen ve ona söz verdiğimiz işler neler?`)}>
           <SparklesIcon /> {props.name} hakkında sor
         </Button>
       </div>
 
+      {error && <p className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
       <section className="flex flex-col gap-2">
         <h2 className="text-sm font-medium">Açık görevleri</h2>
         {tasks.length === 0 ? (

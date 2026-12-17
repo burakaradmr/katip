@@ -175,7 +175,7 @@ pub fn enroll(conn: &Connection, speaker: &str, before: Option<&str>) -> Result<
     Ok(())
 }
 
-fn rebuild(conn: &Connection, person: &str) -> Result<()> {
+pub fn rebuild(conn: &Connection, person: &str) -> Result<()> {
     let mut st = conn.prepare("SELECT embedding FROM speakers WHERE person_id = ?1 AND match = 'manual' AND embedding IS NOT NULL")?;
     let voices = st.query_map([person], |r| r.get::<_, Vec<u8>>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let Some(first) = voices.first() else {

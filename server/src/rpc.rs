@@ -76,6 +76,13 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
         }
         "list_people" => ok(db::people(&conn)?),
         "people_overview" => ok(db::people_overview(&conn)?),
+        "rename_person" => {
+            let mut conn = conn;
+            let kept = db::rename_person(&mut conn, &arg::<String>(a, "from")?, &arg::<String>(a, "to")?)?;
+            // A merge brings the other's named voices: one voiceprint from all of them.
+            crate::voice::rebuild(&conn, &kept)?;
+            ok(())
+        }
         "person_meetings" => ok(db::person_meetings(&conn, &arg::<String>(a, "name")?)?),
         "update_meeting" => ok(db::update_text_field(&conn, &arg::<String>(a, "id")?, &arg::<String>(a, "field")?, &arg::<String>(a, "value")?)?),
         "add_task" => ok(db::add_task(&conn, &arg::<String>(a, "meetingId")?, &arg::<String>(a, "text")?)?),
