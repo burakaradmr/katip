@@ -32,7 +32,7 @@ fn stage_done(cx: &Ctx, id: &str, stage: &str) -> Result<bool> {
 }
 
 fn mark(cx: &Ctx, id: &str, stage: &str) -> Result<()> {
-    db::set_stage(&cx.db.lock().unwrap(), id, stage, "done")?;
+    db::finish_stage(&cx.db.lock().unwrap(), id, stage)?;
     (cx.notify)();
     Ok(())
 }
@@ -81,8 +81,10 @@ async fn run_inner(cx: &Ctx<'_>, id: &str) -> Result<()> {
         mark(cx, id, "speakers")?;
     }
 
+    // Both checked (each marks itself running), so both can be marked done below.
     let summary_done = stage_done(cx, id, "summary")?;
-    if !summary_done || !stage_done(cx, id, "tasks")? {
+    let tasks_done = stage_done(cx, id, "tasks")?;
+    if !summary_done || !tasks_done {
         let prompt = {
             let conn = cx.db.lock().unwrap();
             let segs = db::transcript(&conn, id)?;
@@ -114,6 +116,6 @@ async fn run_inner(cx: &Ctx<'_>, id: &str) -> Result<()> {
         mark(cx, id, "tasks")?;
     }
 
-    db::set_status(&cx.db.lock().unwrap(), id, "ready", None)?;
+    db::finish_processing(&cx.db.lock().unwrap(), id)?;
     Ok(())
 }

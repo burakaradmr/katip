@@ -191,22 +191,24 @@ const LOCKOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 async fn login(State(srv): State<Srv>, Json(c): Json<Credentials>) -> Result<Json<Value>, ApiError> {
     let key = c.email.trim().to_lowercase();
     {
+        // Counted before the check, so parallel guesses cannot all slip in under the limit.
         let mut fails = srv.login_fails.lock().unwrap();
         fails.retain(|_, (_, at)| at.elapsed() < LOCKOUT);
-        if fails.get(&key).is_some_and(|(n, _)| *n >= MAX_FAILS) {
+        let f = fails.entry(key.clone()).or_insert((0, std::time::Instant::now()));
+        if f.0 >= MAX_FAILS {
             return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "çok fazla hatalı deneme; 15 dakika sonra yeniden dene".into()));
         }
+        f.0 += 1;
     }
-    let conn = srv.accounts.lock().unwrap();
-    let id = match accounts::login(&conn, &c.email, &c.password) {
-        Ok(id) => id,
-        Err(e) => {
-            srv.login_fails.lock().unwrap().entry(key).or_insert((0, std::time::Instant::now())).0 += 1;
-            return Err(ApiError(StatusCode::UNAUTHORIZED, format!("{e:#}")));
-        }
-    };
+    // Argon2 runs off the async threads and without the accounts lock every request needs.
+    let cred = accounts::credentials(&srv.accounts.lock().unwrap(), &c.email)?;
+    let pw = c.password.clone();
+    let id = tokio::task::spawn_blocking(move || accounts::verify(cred, &pw))
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(|e| ApiError(StatusCode::UNAUTHORIZED, format!("{e:#}")))?;
     srv.login_fails.lock().unwrap().remove(&key);
-    let token = accounts::new_session(&conn, &id, "app")?;
+    let token = accounts::new_session(&srv.accounts.lock().unwrap(), &id, "app")?;
     Ok(Json(json!({ "token": token, "email": c.email.trim() })))
 }
 

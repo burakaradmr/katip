@@ -1,6 +1,6 @@
 //! Accounts: email + password (Argon2id), and opaque session tokens (stored as SHA-256).
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{bail, ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
@@ -72,16 +72,31 @@ pub fn register(conn: &Connection, email: &str, pw: &str) -> Result<String> {
     Ok(id)
 }
 
-/// Returns the user id when the password matches.
-pub fn login(conn: &Connection, email: &str, pw: &str) -> Result<String> {
-    let row: Option<(String, Vec<u8>, Vec<u8>)> = conn
+/// (user id, salt, hash) for an email, read under the accounts lock; `verify` runs without it.
+pub type Credentials = Option<(String, Vec<u8>, Vec<u8>)>;
+
+pub fn credentials(conn: &Connection, email: &str) -> Result<Credentials> {
+    Ok(conn
         .query_row("SELECT id, pw_salt, pw_hash FROM users WHERE email = ?1", [email.trim()], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
-        .optional()?;
-    let (id, salt, hash) = row.context("e-posta veya şifre yanlış")?;
+        .optional()?)
+}
+
+/// The user id when the password matches. An unknown email costs the same hashing time, so
+/// timing does not tell which emails have accounts.
+pub fn verify(cred: Credentials, pw: &str) -> Result<String> {
+    let Some((id, salt, hash)) = cred else {
+        let _ = hash_pw(pw, &[0u8; 16]);
+        bail!("e-posta veya şifre yanlış");
+    };
     ensure!(hash_pw(pw, &salt)? == hash, "e-posta veya şifre yanlış");
     Ok(id)
+}
+
+/// Returns the user id when the password matches.
+pub fn login(conn: &Connection, email: &str, pw: &str) -> Result<String> {
+    verify(credentials(conn, email)?, pw)
 }
 
 pub fn new_session(conn: &Connection, user_id: &str, kind: &str) -> Result<String> {

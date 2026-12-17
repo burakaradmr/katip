@@ -163,6 +163,26 @@ pub fn set_stage(conn: &Connection, id: &str, stage: &str, status: &str) -> Resu
     Ok(())
 }
 
+/// A stage finished: done, unless it was reset (a rerun asked for) while it ran, in which
+/// case the queued rerun does it again.
+pub fn finish_stage(conn: &Connection, id: &str, stage: &str) -> Result<()> {
+    anyhow::ensure!(STAGES.contains(&stage), "unknown stage {stage}");
+    conn.execute(
+        &format!("UPDATE meetings SET {stage}_status = 'done', updated_at = ?2 WHERE id = ?1 AND {stage}_status = 'running'"),
+        params![id, now_ms()],
+    )?;
+    Ok(())
+}
+
+/// All stages ran: ready, unless a rerun was queued meanwhile (status 'queued').
+pub fn finish_processing(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE meetings SET status = 'ready', error = NULL, updated_at = ?2 WHERE id = ?1 AND status = 'processing'",
+        params![id, now_ms()],
+    )?;
+    Ok(())
+}
+
 pub fn stage_status(conn: &Connection, id: &str, stage: &str) -> Result<String> {
     anyhow::ensure!(STAGES.contains(&stage), "unknown stage {stage}");
     Ok(conn.query_row(
@@ -1400,6 +1420,11 @@ mod tests {
 
         reset_from(&c, "m1", "summary").unwrap();
         assert_eq!(stage_status(&c, "m1", "summary").unwrap(), "pending");
+        // A pass that was running when the rerun was asked for does not mark it done.
+        finish_stage(&c, "m1", "summary").unwrap();
+        finish_processing(&c, "m1").unwrap();
+        assert_eq!(stage_status(&c, "m1", "summary").unwrap(), "pending");
+        assert_eq!(get_meeting(&c, "m1").unwrap().unwrap().row.status, "queued");
         assert_eq!(delete_meeting(&c, "m1").unwrap().as_deref(), Some("x.wav"));
         assert_eq!(
             c.query_row("SELECT count(*) FROM segments_fts", [], |r| r
