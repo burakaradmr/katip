@@ -38,6 +38,7 @@ import {
   SidebarMenuItem,
   SidebarProvider,
   SidebarTrigger,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SPRING, StatusDot, Toast } from "@/components/app-ui";
@@ -130,6 +131,7 @@ export default function App() {
 
   return (
     <SidebarProvider className="relative h-svh overflow-clip">
+      <CloseSheetOn view={view} />
       <CommandPalette
         recording={!!recording}
         onNavigate={(kind) => setView({ kind } as View)}
@@ -358,7 +360,7 @@ export default function App() {
           {recording ? (
             <RecordingCard
               elapsedStart={recording.elapsed_ms}
-                    waiting={recording.upload_pending}
+              waiting={recording.upload_pending}
               onOpen={() => setView({ kind: "meeting", id: recording.meeting_id })}
               onStopped={(id) => {
                 setRecording(null);
@@ -380,6 +382,13 @@ export default function App() {
 
 /** `waiting`: the recording has stopped and only its upload is left (it failed, or the page was
  * reloaded mid-recording): no clock, "Yükle" retries, "Sil" drops it. */
+/** On a phone the sidebar is a sheet over the page: going somewhere closes it. */
+function CloseSheetOn({ view }: { view: View }) {
+  const { setOpenMobile } = useSidebar();
+  useEffect(() => setOpenMobile(false), [view, setOpenMobile]);
+  return null;
+}
+
 function RecordingCard(props: { elapsedStart: number; waiting?: boolean; onOpen: () => void; onStopped: (id: string) => void }) {
   const [elapsed, setElapsed] = useState(props.elapsedStart);
   const [levels, setLevels] = useState({ mic: 0, system: 0 });
