@@ -139,3 +139,7 @@ server/           Hesap sunucusu (Rust, axum): masaüstündeki aynı veritabanı
 - **Toplantı algılama:** Yalnızca Windows'ta çalışıyor.
 - **Ses izi tanıma:** Hesapla kullanırken (sunucuda) çalışıyor.
 - **Kurulum dosyaları:** İmzasız.
+
+## Lisans
+
+[MIT](LICENSE)
