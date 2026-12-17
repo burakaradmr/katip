@@ -51,6 +51,8 @@ fn tools() -> Value {
         { "name": "get_transcript", "description": "A meeting's full transcript, one line per segment: [mm:ss] Speaker: text", "inputSchema": id },
         { "name": "list_tasks", "description": "Tasks from all meetings with their meeting title.",
           "inputSchema": { "type": "object", "properties": { "include_done": { "type": "boolean", "default": false } } } },
+        { "name": "list_people", "description": "People named in the meetings: how many meetings each was in, when last (ms), open task count.",
+          "inputSchema": { "type": "object", "properties": {} } },
         { "name": "add_task", "description": "Add a task to a meeting. Returns the new task id.",
           "inputSchema": { "type": "object", "properties": {
               "meeting_id": { "type": "string" }, "text": { "type": "string" },
@@ -75,6 +77,7 @@ fn call(conn: &Connection, name: &str, a: &Value) -> anyhow::Result<String> {
             .collect::<Vec<_>>()
             .join("\n"),
         "list_tasks" => serde_json::to_string(&db::all_tasks(conn, a["include_done"].as_bool().unwrap_or(false))?)?,
+        "list_people" => serde_json::to_string(&db::people_overview(conn)?)?,
         "add_task" => {
             let m = a["meeting_id"].as_str().ok_or_else(|| anyhow::anyhow!("meeting_id required"))?;
             anyhow::ensure!(db::get_meeting(conn, m)?.is_some(), "no such meeting");
@@ -113,7 +116,8 @@ mod tests {
         let req = |method: &str, params: Value| handle(&conn, &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })).unwrap();
 
         assert_eq!(req("initialize", json!({ "protocolVersion": "2025-06-18" }))["result"]["serverInfo"]["name"], "katip");
-        assert_eq!(req("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 7);
+        assert_eq!(req("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(req("tools/call", json!({ "name": "list_people", "arguments": {} }))["result"]["content"][0]["text"], "[]");
         let call = |name: &str, args: Value| req("tools/call", json!({ "name": name, "arguments": args }))["result"].clone();
         let task = call("add_task", json!({ "meeting_id": "m1", "text": "Teklifi gönder" }))["content"][0]["text"].as_str().unwrap().to_string();
         assert_eq!(call("add_task", json!({ "meeting_id": "nope", "text": "x" }))["isError"], true);
