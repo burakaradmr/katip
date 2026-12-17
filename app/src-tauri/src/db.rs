@@ -599,6 +599,103 @@ pub fn delete_meeting(conn: &Connection, id: &str) -> Result<Option<String>> {
     Ok(path)
 }
 
+// ---------- Moving a meeting to another library (desktop -> account) ----------
+
+/// One meeting's rows (meeting, speakers with their names, transcript, tasks, tags), without
+/// its audio, so another library can take it over as it is.
+pub fn export_meeting(conn: &Connection, id: &str) -> Result<serde_json::Value> {
+    use rusqlite::types::ValueRef;
+    let rows = |sql: &str| -> Result<Vec<serde_json::Value>> {
+        let mut st = conn.prepare(sql)?;
+        let cols: Vec<String> = st.column_names().map(|c| c.to_string()).collect();
+        let rows = st.query_map([id], |r| {
+            let mut m = serde_json::Map::new();
+            for (i, c) in cols.iter().enumerate() {
+                let v = match r.get_ref(i)? {
+                    ValueRef::Integer(n) => n.into(),
+                    ValueRef::Real(f) => f.into(),
+                    ValueRef::Text(t) => String::from_utf8_lossy(t).into(),
+                    ValueRef::Null | ValueRef::Blob(_) => serde_json::Value::Null,
+                };
+                m.insert(c.clone(), v);
+            }
+            Ok(serde_json::Value::Object(m))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    };
+    Ok(serde_json::json!({
+        "meeting": rows("SELECT * FROM meetings WHERE id = ?1")?.pop().context("toplantı yok")?,
+        "speakers": rows("SELECT s.*, p.name AS person FROM speakers s LEFT JOIN people p ON p.id = s.person_id WHERE s.meeting_id = ?1")?,
+        "segments": rows("SELECT speaker_id, start_ms, end_ms, text FROM segments WHERE meeting_id = ?1 ORDER BY id")?,
+        "tasks": rows("SELECT t.*, p.name AS assignee FROM tasks t LEFT JOIN people p ON p.id = t.assignee_id WHERE t.meeting_id = ?1")?,
+        "tags": rows("SELECT t.name, t.color FROM tags t JOIN meeting_tags mt ON mt.tag_id = t.id WHERE mt.meeting_id = ?1")?,
+    }))
+}
+
+/// Adds an `export_meeting` result to this library, its audio at `audio_dir/<id>.wav`.
+/// Returns that path, or None if the meeting is already here (a retried move).
+/// The export comes from a client: ids are checked and only the table's own columns are written.
+#[allow(dead_code)] // used by the server, which shares this file
+pub fn import_meeting(conn: &mut Connection, ex: &serde_json::Value, audio_dir: &Path) -> Result<Option<String>> {
+    use serde_json::Value;
+    let safe = |v: &Value| v.as_str().filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).map(str::to_string);
+    let id = safe(&ex["meeting"]["id"]).context("geçersiz toplantı kimliği")?;
+    let audio = audio_dir.join(format!("{id}.wav")).to_string_lossy().into_owned();
+    let tx = conn.transaction()?;
+    if tx.query_row("SELECT 1 FROM meetings WHERE id = ?1", [&id], |_| Ok(())).optional()?.is_some() {
+        return Ok(None);
+    }
+    let insert = |table: &str, row: &Value, set: &[(&str, Value)]| -> Result<()> {
+        let cols: Vec<String> = tx
+            .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut row = row.as_object().context("geçersiz satır")?.clone();
+        for (k, v) in set {
+            row.insert(k.to_string(), v.clone());
+        }
+        row.retain(|k, _| cols.contains(k));
+        let vals: Vec<rusqlite::types::Value> = row
+            .values()
+            .map(|v| match v {
+                Value::Number(n) if n.is_i64() => n.as_i64().unwrap().into(),
+                Value::Number(n) => n.as_f64().unwrap_or_default().into(),
+                Value::String(s) => s.clone().into(),
+                Value::Bool(b) => i64::from(*b).into(),
+                _ => rusqlite::types::Value::Null,
+            })
+            .collect();
+        let names = row.keys().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", ");
+        let marks = vec!["?"; vals.len()].join(", ");
+        tx.execute(&format!("INSERT INTO {table} ({names}) VALUES ({marks})"), rusqlite::params_from_iter(vals))?;
+        Ok(())
+    };
+    let person = |name: &Value| -> Result<Value> {
+        Ok(match name.as_str().map(str::trim).filter(|n| !n.is_empty()) {
+            Some(n) => person_id(&tx, n)?.into(),
+            None => Value::Null,
+        })
+    };
+    let list = |k: &str| ex[k].as_array().cloned().unwrap_or_default();
+    insert("meetings", &ex["meeting"], &[("id", id.clone().into()), ("audio_path", audio.clone().into()), ("template_id", Value::Null), ("brain_source", Value::Null)])?;
+    for s in list("speakers") {
+        let sid = safe(&s["id"]).context("geçersiz konuşmacı")?;
+        insert("speakers", &s, &[("id", sid.into()), ("meeting_id", id.clone().into()), ("person_id", person(&s["person"])?), ("embedding", Value::Null)])?;
+    }
+    for s in list("segments") {
+        insert("segments", &s, &[("meeting_id", id.clone().into())])?;
+    }
+    for t in list("tasks") {
+        let tid = safe(&t["id"]).context("geçersiz görev")?;
+        insert("tasks", &t, &[("id", tid.into()), ("meeting_id", id.clone().into()), ("assignee_id", person(&t["assignee"])?)])?;
+    }
+    for t in list("tags") {
+        tag_meeting(&tx, &id, t["name"].as_str().unwrap_or_default(), t["color"].as_str().unwrap_or("gray"))?;
+    }
+    tx.commit()?;
+    Ok(Some(audio))
+}
+
 /// Meetings the app must pick up after a restart: still "recording" (crashed) or waiting/processing.
 pub fn unfinished(conn: &Connection) -> Result<Vec<(String, String)>> {
     let mut st = conn.prepare(
@@ -1077,6 +1174,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn meeting_moves_to_another_library_as_is() {
+        let mut a = open(&tempfile::tempdir().unwrap().keep().join("a.db")).unwrap();
+        create_meeting(&a, "m1", "online", "C:/rec/m1.wav").unwrap();
+        replace_transcript(&mut a, "m1", "deepgram", Some("tr"), &[seg(0, 0, 0, 3000, "Merhaba"), seg(1, 0, 3000, 6000, "Selam")]).unwrap();
+        let sp = speakers(&a, "m1").unwrap();
+        name_speaker(&a, &sp[0].id, "Numan").unwrap();
+        save_notes(&mut a, "m1", "Bütçe", "kısa", "# Özet", &[NewTask { text: "Rakamlar".into(), assignee: Some("Numan".into()) }]).unwrap();
+        let task = tasks(&a, "m1").unwrap()[0].id.clone();
+        set_task_done(&a, &task, true).unwrap();
+        tag_meeting(&a, "m1", "Satış", "blue").unwrap();
+        let ex = export_meeting(&a, "m1").unwrap();
+
+        let mut b = open(&tempfile::tempdir().unwrap().keep().join("b.db")).unwrap();
+        let dir = Path::new("/srv/audio");
+        let audio = import_meeting(&mut b, &ex, dir).unwrap().unwrap();
+        assert_eq!(audio, dir.join("m1.wav").to_string_lossy());
+        assert_eq!(import_meeting(&mut b, &ex, dir).unwrap(), None, "a retry adds nothing");
+
+        let m = get_meeting(&b, "m1").unwrap().unwrap();
+        assert_eq!((m.row.title.as_str(), m.summary_md.as_deref(), m.tags[0].name.as_str()), ("Bütçe", Some("# Özet"), "Satış"));
+        assert_eq!(m.tasks[0].done, true);
+        assert_eq!(m.tasks[0].assignee.as_deref(), Some("Numan"));
+        let t = transcript(&b, "m1").unwrap();
+        assert_eq!((t[0].speaker_name.as_str(), t[1].text.as_str()), ("Numan", "Selam"));
+        assert_eq!(list_meetings(&b, Some("merhaba"), None, 10).unwrap().len(), 1, "transcript is searchable");
+
+        // Hostile input: ids that would leave the audio folder, columns that don't exist.
+        let mut bad = ex.clone();
+        bad["meeting"]["id"] = "../../etc".into();
+        assert!(import_meeting(&mut b, &bad, dir).is_err());
+        let mut bad = ex.clone();
+        bad["meeting"]["id"] = "m2".into();
+        (bad["speakers"], bad["segments"], bad["tasks"]) = (serde_json::json!([]), serde_json::json!([]), serde_json::json!([]));
+        bad["meeting"]["x\" ) ; DROP TABLE meetings; --"] = 1.into();
+        assert!(import_meeting(&mut b, &bad, dir).unwrap().is_some());
+        assert!(get_meeting(&b, "m1").unwrap().is_some());
+    }
+
+    #[test]
     fn clips_avoid_overtalk() {
         assert_eq!(solo_spans(&[(0, 10)], &[(2, 4), (3, 5), (9, 12)]), vec![(0, 2), (5, 9)]);
         assert_eq!(solo_spans(&[(0, 10)], &[(0, 10)]), vec![]);
@@ -1332,3 +1468,4 @@ mod tests {
         assert_eq!(fts_query(r#"bütçe "ne" OR"#), r#""bütçe"* "ne"* "OR"*"#);
     }
 }
+

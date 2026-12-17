@@ -52,6 +52,9 @@ jobs:
       # Unsigned builds: Windows SmartScreen asks once ("More info > Run anyway"), macOS needs right-click > Open.
       - run: npx tauri build ${{ matrix.args }}
         working-directory: app
+        env:
+          # Server prefilled in the desktop sign-in form; a repo variable, so no address lives in the code.
+          VITE_KATIP_SERVER: ${{ vars.KATIP_SERVER }}
       - uses: actions/upload-artifact@v4
         with:
           name: Katip-${{ runner.os }}

@@ -105,6 +105,67 @@ async fn upload(app: &AppHandle, id: &str, server: &str, token: &str) -> Result<
     Ok(())
 }
 
+/// Signed in: move what is still in this computer's library to the account. Finished meetings go
+/// as they are (transcript, names, notes, tasks, audio); failed ones go through `upload` for the
+/// server to process. A local copy is deleted only once the server has it. Runs at sign-in and
+/// at every launch, so an interrupted move continues.
+pub async fn move_library(app: AppHandle) {
+    static MOVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if MOVING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    if let Err(e) = move_finished(&app).await {
+        let _ = app.emit("app:error", format!("Toplantılar hesaba taşınamadı, sonra yeniden denenecek: {e:#}"));
+    }
+    MOVING.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+async fn move_finished(app: &AppHandle) -> Result<()> {
+    let state = app.state::<AppState>();
+    let server = state.settings.lock().unwrap().server.clone();
+    let (Some(server), Some(token)) = (server, crate::secrets::get("session")) else { return Ok(()) };
+    let local = db::list_meetings(&state.db.lock().unwrap(), None, None, i64::MAX)?;
+    let client = reqwest::Client::new();
+    for m in local {
+        match m.status.as_str() {
+            "ready" => {}
+            "failed" => {
+                let _ = state.queue.send(m.id);
+                continue;
+            }
+            _ => continue, // recording, or already queued: `process` uploads it when it gets there
+        }
+        let (ex, path) = {
+            let conn = state.db.lock().unwrap();
+            (db::export_meeting(&conn, &m.id)?, db::audio_path(&conn, &m.id)?)
+        };
+        client
+            .post(format!("{server}/api/rpc/import_meeting"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "meeting": ex }))
+            .send()
+            .await?
+            .error_for_status()?;
+        if let Some(p) = path.as_deref().filter(|p| std::path::Path::new(p).exists()) {
+            let file = tokio::fs::File::open(p).await.context("kayıt açılamadı")?;
+            client
+                .post(reqwest::Url::parse_with_params(&format!("{server}/api/import_audio"), &[("id", &m.id)])?)
+                .bearer_auth(&token)
+                .body(reqwest::Body::from(file))
+                .timeout(std::time::Duration::from_secs(60 * 60))
+                .send()
+                .await?
+                .error_for_status()?;
+        }
+        db::delete_meeting(&state.db.lock().unwrap(), &m.id)?;
+        if let Some(p) = path {
+            let _ = std::fs::remove_file(p);
+        }
+        let _ = app.emit("meeting:uploaded", serde_json::json!({ "from": m.id, "to": m.id }));
+    }
+    Ok(())
+}
+
 /// Writes the meeting into the configured Obsidian vault and remembers where.
 pub fn add_to_brain(app: &AppHandle, id: &str) -> Result<String> {
     let state = app.state::<AppState>();

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { isTauri, listen } from "@/bridge";
+import { getAccount, isTauri, listen } from "@/bridge";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   CheckSquareIcon,
   LayoutDashboardIcon,
   LayoutTemplateIcon,
+  LogInIcon,
   MicIcon,
   MinusIcon,
   SearchIcon,
@@ -250,6 +251,14 @@ export default function App() {
 
         <SidebarFooter>
           <SidebarMenu>
+            {isTauri && !getAccount() && (
+              <SidebarMenuItem>
+                <SidebarMenuButton tooltip="Giriş yap" onClick={() => setView({ kind: "settings" })}>
+                  <LogInIcon />
+                  <span>Giriş yap</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            )}
             <SidebarMenuItem>
               <SidebarMenuButton tooltip="Ayarlar" isActive={view.kind === "settings"} onClick={() => setView({ kind: "settings" })} className="text-muted-foreground">
                 <SettingsIcon />

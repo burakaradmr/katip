@@ -288,6 +288,39 @@ async fn upload(
     Ok(Json(json!(id)))
 }
 
+/// The audio of a meeting moved in with the import_meeting command. Written once: a retry
+/// after a cut-off upload starts over, a finished file is never replaced.
+async fn import_audio(
+    State(srv): State<Srv>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    body: Body,
+) -> Result<Json<Value>, ApiError> {
+    let user = auth(&srv, &headers, &q)?;
+    let id = q.get("id").cloned().unwrap_or_default();
+    let path: String = user
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT audio_path FROM meetings WHERE id = ?1", [&id], |r| r.get(0))
+        .map_err(|_| anyhow::anyhow!("toplantı yok"))?;
+    let path = std::path::PathBuf::from(path);
+    if path.exists() {
+        return Ok(Json(json!(false)));
+    }
+    let part = path.with_extension("part");
+    let mut file = tokio::fs::File::create(&part).await.map_err(anyhow::Error::from)?;
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| anyhow::anyhow!("yükleme kesildi: {e}"))?;
+        tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await.map_err(anyhow::Error::from)?;
+    }
+    drop(file);
+    tokio::fs::rename(&part, &path).await.map_err(anyhow::Error::from)?;
+    srv.emit(&user, "meeting:status", json!(id));
+    Ok(Json(json!(true)))
+}
+
 fn wav_duration_ms(path: &std::path::Path) -> Option<i64> {
     use std::io::Read;
     let mut h = [0u8; 44];
@@ -392,6 +425,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/auth/me", get(me))
         .route("/api/rpc/{cmd}", post(rpc_handler))
         .route("/api/upload", post(upload).layer(DefaultBodyLimit::disable()))
+        .route("/api/import_audio", post(import_audio).layer(DefaultBodyLimit::disable()))
         .route("/api/events", get(events))
         .layer(cors)
         .fallback_service(ServeDir::new(&web).fallback(ServeFile::new(web.join("index.html"))))

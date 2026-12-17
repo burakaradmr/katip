@@ -33,8 +33,8 @@ export async function setAccount(a: Account | null) {
   location.reload();
 }
 
-/** In a browser the server is where the page came from. */
-export const defaultServer = isTauri ? "" : location.origin;
+/** In a browser the server is where the page came from; the desktop build can carry one (VITE_KATIP_SERVER). */
+export const defaultServer = isTauri ? (import.meta.env.VITE_KATIP_SERVER ?? "") : location.origin;
 
 const remote = () => getAccount() !== null;
 

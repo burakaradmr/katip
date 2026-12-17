@@ -66,11 +66,16 @@ fn save_settings(state: State<AppState>, settings: Settings) -> CmdResult<()> {
 
 /// Signs the desktop in to a Katip server (or out, with None): recordings then go there.
 #[tauri::command]
-fn set_account(state: State<AppState>, server: Option<String>, token: Option<String>) -> CmdResult<()> {
+fn set_account(app: AppHandle, state: State<AppState>, server: Option<String>, token: Option<String>) -> CmdResult<()> {
     secrets::set("session", token.as_deref().unwrap_or("")).map_err(anyerr)?;
-    let mut s = state.settings.lock().unwrap();
-    s.server = server.filter(|_| token.is_some());
-    s.save(&state.data_dir.join("settings.json")).map_err(err)
+    {
+        let mut s = state.settings.lock().unwrap();
+        s.server = server.filter(|_| token.is_some());
+        s.save(&state.data_dir.join("settings.json")).map_err(err)?;
+    }
+    // This computer's meetings move to the account too.
+    tauri::async_runtime::spawn(pipeline::move_library(app));
+    Ok(())
 }
 
 #[tauri::command]
@@ -463,6 +468,7 @@ pub fn run() {
                 data_dir,
             });
             pipeline::resume(app.handle())?;
+            tauri::async_runtime::spawn(pipeline::move_library(app.handle().clone()));
             control::setup_tray(app.handle())?;
             #[cfg(windows)]
             if let Some(w) = app.get_webview_window("main") {

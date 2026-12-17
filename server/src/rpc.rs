@@ -90,6 +90,17 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
             srv.enqueue(user, &id);
             ok(())
         }
+        // A finished meeting moved from the desktop's own library; its audio follows via /api/import_audio.
+        "import_meeting" => {
+            let mut conn = conn;
+            let ex: Value = arg(a, "meeting")?;
+            let added = db::import_meeting(&mut conn, &ex, &user.dir.join("audio"))?.is_some();
+            drop(conn);
+            if added {
+                srv.emit(user, "meeting:status", ex["meeting"]["id"].clone());
+            }
+            ok(added)
+        }
         "replace_in_meeting" => {
             let mut conn = conn;
             let replace: String = arg(a, "replace")?;

@@ -90,7 +90,7 @@ export function AccountPanel() {
     return isTauri ? (
       <>
         <p className="text-sm text-muted-foreground">
-          Giriş yapınca toplantıların sunucuda tutulur; iPhone'daki Katip aynı kütüphaneyi görür. Giriş yapmazsan her şey bu bilgisayarda kalır.
+          Giriş yapınca toplantıların hesabında tutulur, telefondaki Katip de aynı kütüphaneyi görür. Bu bilgisayardaki toplantılar da notları, isimleri ve görevleriyle hesabına taşınır. Giriş yapmazsan her şey bu bilgisayarda kalır.
         </p>
         <LoginForm showServer />
       </>
