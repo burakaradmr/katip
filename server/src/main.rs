@@ -464,18 +464,36 @@ async fn events(
 
 fn spawn_worker(srv: Srv, mut rx: mpsc::UnboundedReceiver<(Arc<User>, String)>) {
     tokio::spawn(async move {
+        // One lane per user: their meetings run in order, while one user's long recording
+        // does not hold up everyone else's.
+        // shortcut: lanes live as long as the server; fine for a few accounts, reap idle ones if there are many.
+        let mut lanes: HashMap<String, mpsc::UnboundedSender<String>> = HashMap::new();
         while let Some((user, id)) = rx.recv().await {
-            // Each meeting in its own task: a panic in one must not stop the queue for everyone.
-            if let Err(e) = tokio::spawn(process(srv.clone(), user.clone(), id.clone())).await {
-                eprintln!("[{}] {id}: iş çöktü: {e}", user.id);
-                let conn = user.db.lock().unwrap_or_else(|p| p.into_inner());
-                let _ = db::set_status(&conn, &id, "failed", Some("beklenmeyen bir hata oluştu"));
-                drop(conn);
-                user.db.clear_poison();
-                srv.emit(&user, "meeting:status", json!(id));
-            }
+            let lane = lanes.entry(user.id.clone()).or_insert_with(|| {
+                let (tx, mut jobs) = mpsc::unbounded_channel::<String>();
+                let (srv, user) = (srv.clone(), user.clone());
+                tokio::spawn(async move {
+                    while let Some(id) = jobs.recv().await {
+                        run_job(&srv, &user, id).await;
+                    }
+                });
+                tx
+            });
+            let _ = lane.send(id);
         }
     });
+}
+
+async fn run_job(srv: &Srv, user: &Arc<User>, id: String) {
+    // Each meeting in its own task: a panic in one must not stop the queue.
+    if let Err(e) = tokio::spawn(process(srv.clone(), user.clone(), id.clone())).await {
+        eprintln!("[{}] {id}: iş çöktü: {e}", user.id);
+        let conn = user.db.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = db::set_status(&conn, &id, "failed", Some("beklenmeyen bir hata oluştu"));
+        drop(conn);
+        user.db.clear_poison();
+        srv.emit(user, "meeting:status", json!(id));
+    }
 }
 
 async fn process(srv: Srv, user: Arc<User>, id: String) {
