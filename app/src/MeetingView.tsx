@@ -730,7 +730,7 @@ export function meetingMarkdown(m: MeetingDetail, segments: Segment[]) {
   if (m.summary_md?.trim()) out.push(m.summary_md.trim(), "");
   if (m.tasks.length) {
     out.push("## Görevler", "");
-    for (const t of m.tasks) out.push(`- [${t.done ? "x" : " "}] ${t.text}${t.assignee ? ` (${t.assignee})` : ""}`);
+    for (const t of m.tasks) out.push(`- [${t.done ? "x" : " "}] ${t.text}${t.assignee ? ` (${t.assignee})` : ""}${t.due ? ` — son tarih ${t.due}` : ""}`);
     out.push("");
   }
   if (m.scratchpad_md.trim()) out.push("## Notlar", "", m.scratchpad_md.trim(), "");

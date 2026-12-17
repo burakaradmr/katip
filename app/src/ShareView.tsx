@@ -3,6 +3,7 @@ import { CheckIcon } from "lucide-react";
 import { formatClock, formatDate } from "@/api";
 import { renderMarkdown } from "@/markdown";
 import { Card, CardContent } from "@/components/ui/card";
+import { dueLabel } from "./DueDate";
 
 interface Shared {
   title: string;
@@ -10,7 +11,7 @@ interface Shared {
   ended_at: number | null;
   summary_md: string | null;
   speakers: string[];
-  tasks: { text: string; done: boolean; assignee: string | null }[];
+  tasks: { text: string; done: boolean; assignee: string | null; due: string | null }[];
 }
 
 /** A meeting's notes opened from a share link (/s/<token>): read-only, no sign-in. */
@@ -58,6 +59,7 @@ export function ShareView({ token }: { token: string }) {
                       <span className={t.done ? "text-muted-foreground line-through" : ""}>
                         {t.text}
                         {t.assignee && <span className="text-muted-foreground"> · {t.assignee}</span>}
+                        {t.due && <span className="text-muted-foreground"> · {dueLabel(t.due)}</span>}
                       </span>
                     </li>
                   ))}

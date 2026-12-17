@@ -212,7 +212,7 @@ async fn share(State(srv): State<Srv>, Path(token): Path<String>) -> Result<Json
         "ended_at": m.row.ended_at,
         "summary_md": m.summary_md,
         "speakers": m.speakers.iter().map(|s| &s.name).collect::<Vec<_>>(),
-        "tasks": m.tasks.iter().map(|t| json!({ "text": t.text, "done": t.done, "assignee": t.assignee })).collect::<Vec<_>>(),
+        "tasks": m.tasks.iter().map(|t| json!({ "text": t.text, "done": t.done, "assignee": t.assignee, "due": t.due })).collect::<Vec<_>>(),
     })))
 }
 
