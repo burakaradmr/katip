@@ -36,7 +36,13 @@ Bunlara ek olarak:
 - **Kısayol ve küçük kayıt penceresi:** `Ctrl+Alt+Shift+R` kaydı başlatır/durdurur; kayıt sırasında süreyi ve ses seviyesini gösteren küçük bir pencere açılır.
 - **Arama, etiketler, görev listesi:** Tüm toplantılarda tam metin arama, etiketle filtreleme ve tüm açık görevler tek listede.
 - **Obsidian'a ekleme:** Bitmiş toplantıyı özet, görevler ve dökümle birlikte Obsidian kasana not olarak ekler (istersen otomatik).
-- **Kesintiye dayanıklı:** Bilgisayar kapanırsa kayıt bozulmaz; Katip açılınca yarım kalan kaydı onarıp işler.
+- **Kesintiye dayanıklı:** Bilgisayar kapanırsa kayıt bozulmaz; Katip açılınca yarım kalan kaydı onarıp işler. Telefonda sekme kapansa da kayıt cihazda kalır, tekrar açınca yüklenir.
+- **Dinle:** Transkriptte bir satırın saatine tıkla, kayıt oradan çalsın (1×, 1,5×, 2×).
+- **Kim ne kadar konuştu:** Konuşmacı başına konuşma payı. Toplantıda adıyla hitap edilen kişi için ad önerisi.
+- **Son tarihler ve hatırlatma:** "Cuma", "haftaya salı" gibi söylenen tarihler göreve yazılır; günü gelen ve geciken görevler için masaüstü bildirimi.
+- **Dışa aktar, paylaş:** Toplantıyı Markdown olarak al; hesapla kullanırken özet ve görevler için salt okunur bağlantı paylaş (transkript ve ses paylaşılmaz, bağlantı her an kapatılabilir).
+- **Komut paleti:** `Ctrl+K` (macOS'ta `⌘K`) ile toplantı ara, kayıt başlat, sayfalara git.
+- **Claude'a bağla (MCP):** Claude Code toplantılarını, dökümleri ve görevleri okur; görev ekleyip tamamlayabilir. Ayarlar'daki komutu bir kez çalıştırman yeter; hesapla kullanırken anahtarlar Ayarlar'dan iptal edilebilir.
 
 ## İndir
 
