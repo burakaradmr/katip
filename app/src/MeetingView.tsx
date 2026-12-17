@@ -29,6 +29,7 @@ import { ExpandingTabList } from "@/components/ui/expanding-tabs";
 import { EmptyState, FadeIn, SELECT, SPRING, StatusBadge } from "@/components/app-ui";
 import { ChatPanel } from "./ChatPanel";
 import { DueDate } from "./DueDate";
+import { hits } from "@/lib/text";
 
 type Tab = "summary" | "transcript" | "tasks" | "scratchpad" | "ask";
 
@@ -343,17 +344,6 @@ function Summary(props: { m: MeetingDetail; onSave: (v: string) => void }) {
 /** The transcript with the recording above it: a line's time plays from there, and the
  * line being heard is highlighted. Without a recording (or one that will not load) it is
  * just the text. */
-/** Where `find` occurs in `text` ([start, end) pairs), ignoring case the Turkish way. */
-export function hits(text: string, find: string): [number, number][] {
-  const t = text.toLocaleLowerCase("tr");
-  const f = find.trim().toLocaleLowerCase("tr");
-  // Turkish lower-casing keeps lengths (İ→i, I→ı), so indices map back to `text`.
-  if (!f || t.length !== text.length) return [];
-  const out: [number, number][] = [];
-  for (let i = t.indexOf(f); i >= 0; i = t.indexOf(f, i + f.length)) out.push([i, i + f.length]);
-  return out;
-}
-
 function Marked({ text, find }: { text: string; find?: string }) {
   const h = find ? hits(text, find) : [];
   if (!h.length) return <>{text}</>;

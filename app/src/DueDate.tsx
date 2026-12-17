@@ -1,28 +1,9 @@
 import { useRef } from "react";
 import { CalendarIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { daysUntil, dueLabel, localDate } from "@/lib/text";
 
-const DAYS = ["Pazar", "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi"];
-
-const localDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-
-/** Days from today to a YYYY-MM-DD date (negative: past). */
-export function daysUntil(due: string, today = new Date()) {
-  const [y, m, d] = due.split("-").map(Number);
-  return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) / 86_400_000);
-}
-
-export function dueLabel(due: string, today = new Date()) {
-  const n = daysUntil(due, today);
-  const [y, m, d] = due.split("-").map(Number);
-  const date = new Date(y, m - 1, d);
-  const short = date.toLocaleDateString("tr-TR", { day: "numeric", month: "short" });
-  if (n < 0) return `Gecikti · ${short}`;
-  if (n === 0) return "Bugün";
-  if (n === 1) return "Yarın";
-  if (n < 7) return DAYS[date.getDay()];
-  return short;
-}
+export { daysUntil, dueLabel };
 
 /** A task's deadline: shown as "Bugün", "Cuma", "Gecikti · 15 Ara"; a click opens the date picker. */
 export function DueDate(props: { due: string | null; done: boolean; onChange: (due: string | null) => void }) {

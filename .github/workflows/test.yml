@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24 # runs the .ts unit tests directly
           cache: npm
           cache-dependency-path: app/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
@@ -24,6 +24,8 @@ jobs:
       - run: npm ci
         working-directory: app
       - run: npx tsc --noEmit -p .
+        working-directory: app
+      - run: npm test
         working-directory: app
       - run: cargo test
         working-directory: app/src-tauri
