@@ -101,8 +101,9 @@ pub fn extract_clip(path: &Path, channel: u16, start_ms: u64, end_ms: u64) -> io
     file.seek(SeekFrom::Start(HEADER_LEN + (from * frame) as u64))?;
     file.read_exact(&mut buf)?;
     let mut out = header(rate, 1, ((to - from) * 2) as u32).to_vec();
+    // A mono file (a phone recording) has no channel 1: read channel 0 instead of panicking.
+    let i = channel.min(channels.saturating_sub(1)) as usize * 2;
     for f in buf.chunks_exact(frame) {
-        let i = channel as usize * 2;
         out.extend_from_slice(&f[i..i + 2]);
     }
     Ok(out)
@@ -147,5 +148,17 @@ mod tests {
             .map(|c| i16::from_le_bytes([c[0], c[1]]))
             .collect();
         assert_eq!(body, vec![105, 106, 107]);
+    }
+
+    #[test]
+    fn clip_of_channel_1_in_a_mono_file_reads_channel_0() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("m.wav");
+        let mut w = WavWriter::create(&p, 1000, 1).unwrap();
+        w.write_samples(&(0..20).collect::<Vec<i16>>()).unwrap();
+        w.finish().unwrap();
+        let clip = extract_clip(&p, 1, 5, 8).unwrap();
+        assert_eq!(clip.len(), 44 + 3 * 2);
+        assert_eq!(i16::from_le_bytes([clip[44], clip[45]]), 5);
     }
 }

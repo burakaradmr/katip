@@ -23,6 +23,8 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
     if cmd == "chat_send" {
         return ok(chat_send(user, a).await?);
     }
+    // A panic while holding this lock must not lock the account out until a restart.
+    user.db.clear_poison();
     let conn = user.db.lock().unwrap();
     match cmd {
         "setup_status" => ok(json!({
