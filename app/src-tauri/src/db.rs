@@ -12,6 +12,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0004_voice.sql"),
     include_str!("../migrations/0005_task_due.sql"),
     include_str!("../migrations/0006_speaker_suggestion.sql"),
+    include_str!("../migrations/0007_task_assignee_name.sql"),
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -314,7 +315,7 @@ pub fn speakers(conn: &Connection, meeting_id: &str) -> Result<Vec<Speaker>> {
 
 pub fn tasks(conn: &Connection, meeting_id: &str) -> Result<Vec<Task>> {
     let mut st = conn.prepare(
-        "SELECT t.id, t.text, t.done, p.name, t.due FROM tasks t LEFT JOIN people p ON p.id = t.assignee_id
+        "SELECT t.id, t.text, t.done, coalesce(p.name, t.assignee_name), t.due FROM tasks t LEFT JOIN people p ON p.id = t.assignee_id
          WHERE t.meeting_id = ?1 ORDER BY t.position, t.created_at",
     )?;
     let rows = st.query_map([meeting_id], |r| {
@@ -471,6 +472,12 @@ pub fn name_speaker(conn: &Connection, speaker_id: &str, name: &str) -> Result<(
         "UPDATE speakers SET person_id = ?2, match = 'manual', updated_at = ?3 WHERE id = ?1",
         params![speaker_id, person, now_ms()],
     )?;
+    // Tasks the notes gave to this name before anyone was called that now belong to the person.
+    conn.execute(
+        "UPDATE tasks SET assignee_id = ?2 WHERE assignee_id IS NULL AND assignee_name = ?3 COLLATE NOCASE
+         AND meeting_id = (SELECT meeting_id FROM speakers WHERE id = ?1)",
+        params![speaker_id, person, name],
+    )?;
     Ok(())
 }
 
@@ -587,9 +594,9 @@ pub fn save_notes(
             None => None::<String>,
         };
         tx.execute(
-            "INSERT INTO tasks (id, meeting_id, text, assignee_id, position, created_at, updated_at, due)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
-            params![new_id(), meeting_id, t.text, assignee, i as i64, now, valid_due(t.due.as_deref())],
+            "INSERT INTO tasks (id, meeting_id, text, assignee_id, position, created_at, updated_at, due, assignee_name)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8)",
+            params![new_id(), meeting_id, t.text, assignee, i as i64, now, valid_due(t.due.as_deref()), t.assignee.as_deref().map(str::trim).filter(|a| !a.is_empty())],
         )?;
     }
     tx.commit()?;
@@ -679,6 +686,7 @@ pub fn export_meeting(conn: &Connection, id: &str) -> Result<serde_json::Value> 
         "meeting": rows("SELECT * FROM meetings WHERE id = ?1")?.pop().context("toplantı yok")?,
         "speakers": rows("SELECT s.*, p.name AS person FROM speakers s LEFT JOIN people p ON p.id = s.person_id WHERE s.meeting_id = ?1")?,
         "segments": rows("SELECT speaker_id, start_ms, end_ms, text FROM segments WHERE meeting_id = ?1 ORDER BY id")?,
+        // Only a linked person: the import creates people from this name.
         "tasks": rows("SELECT t.*, p.name AS assignee FROM tasks t LEFT JOIN people p ON p.id = t.assignee_id WHERE t.meeting_id = ?1")?,
         "tags": rows("SELECT t.name, t.color FROM tags t JOIN meeting_tags mt ON mt.tag_id = t.id WHERE mt.meeting_id = ?1")?,
     }))
@@ -811,7 +819,7 @@ pub struct TaskWithMeeting {
 
 pub fn all_tasks(conn: &Connection, include_done: bool) -> Result<Vec<TaskWithMeeting>> {
     let mut st = conn.prepare(
-        "SELECT t.id, t.text, t.done, p.name, m.id, m.title, m.started_at, t.due
+        "SELECT t.id, t.text, t.done, coalesce(p.name, t.assignee_name), m.id, m.title, m.started_at, t.due
          FROM tasks t LEFT JOIN people p ON p.id = t.assignee_id LEFT JOIN meetings m ON m.id = t.meeting_id
          WHERE ?1 OR t.done = 0
          ORDER BY t.done, t.due IS NULL, t.due, m.started_at DESC, t.position LIMIT 1000",
@@ -1337,8 +1345,12 @@ mod tests {
         suggest_speaker_names(&c, "p1", &[("Konuşmacı 2".into(), "Ayşe".into()), ("Konuşmacı 9".into(), "Veli".into())]).unwrap();
         let sp = speakers(&c, "p1").unwrap();
         assert_eq!(sp.iter().map(|s| s.suggested.as_deref()).collect::<Vec<_>>(), [None, Some("Ayşe")]);
+        save_notes(&mut c, "p1", "t", "k", "x", &[NewTask { text: "Raporu gönder".into(), assignee: Some("Ayşe".into()), due: None }]).unwrap();
+        assert_eq!(tasks(&c, "p1").unwrap()[0].assignee.as_deref(), Some("Ayşe"), "the heard name shows before anyone has it");
         name_speaker(&c, &sp[1].id, "Ayşe").unwrap();
         assert_eq!(speakers(&c, "p1").unwrap()[1].suggested, None, "a named speaker needs no suggestion");
+        let linked: Option<String> = c.query_row("SELECT assignee_id FROM tasks WHERE meeting_id = 'p1'", [], |r| r.get(0)).unwrap();
+        assert!(linked.is_some(), "naming the speaker links the task");
         delete_meeting(&c, "p1").unwrap();
 
         // search without diacritics, prefix

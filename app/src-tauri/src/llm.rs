@@ -123,7 +123,7 @@ pub fn notes_prompt(
          - title: 3-7 words naming the meeting's main subject.\n\
          - short_summary: one sentence.\n\
          - summary_md: Markdown. {structure}\n\
-         - tasks: concrete action items someone committed to or was asked to do. `assignee` is the person's name exactly as in the transcript, or \"\" if unclear. `due` is the deadline as YYYY-MM-DD when one was said (resolve words like \"yarın\", \"cuma\", \"haftaya\" from the meeting date, {meeting_date}), else \"\". No tasks invented.\n\
+         - tasks: concrete action items someone committed to or was asked to do. `assignee` is the person's name exactly as in the transcript (for a placeholder speaker whose name you give in speaker_names, that name), or \"\" if unclear. `due` is the deadline as YYYY-MM-DD when one was said (resolve words like \"yarın\", \"cuma\", \"haftaya\" from the meeting date, {meeting_date}), else \"\". No tasks invented.\n\
          - speaker_names: for a speaker shown with a placeholder label (like \"Konuşmacı 2\") whose own name is clear from the conversation, because others address them by it or they introduce themselves: {{label, name}} with the label exactly as in the transcript and the name as said. Not when a name is only mentioned about someone else, and not when unsure; usually [].\n\
          Only use facts in the transcript. Names of speakers: {speakers}.\n\
          The scratchpad holds the user's own notes; use it to understand priorities but do not copy it verbatim.\n\n\
@@ -411,5 +411,7 @@ mod tests {
         assert!(got.contains(&("Konuşmacı 2", "Ayşe")), "addressed by name");
         assert!(!got.iter().any(|(_, n)| n.contains("Mehmet")), "only talked about, not present");
         assert!(!got.iter().any(|(l, _)| *l == "Konuşmacı 3"), "never named");
+        println!("{:?}", n.tasks);
+        assert!(n.tasks.iter().any(|t| t.assignee == "Ayşe"), "the report task goes to Ayşe by name");
     }
 }
