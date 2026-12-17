@@ -41,6 +41,7 @@ fn speaker_samples(wav: &str, channel: i64, segments: &[(i64, i64)]) -> Result<V
     let mut h = [0u8; 44];
     f.read_exact(&mut h)?;
     let channels = u16::from_le_bytes([h[22], h[23]]) as usize;
+    anyhow::ensure!(channels > 0, "WAV başlığında kanal yok");
     let ch = (channel as usize).min(channels - 1);
     let mut out = Vec::new();
     for &(start, end) in segments {
@@ -161,27 +162,32 @@ pub fn match_meeting(conn: &Connection, meeting: &str) -> Result<usize> {
     Ok(named.len())
 }
 
-/// After the user names a speaker: fold that voice into the person's voiceprint.
-pub fn enroll(conn: &Connection, speaker: &str) -> Result<()> {
-    let row: Option<(Option<String>, Option<Vec<u8>>)> = conn
-        .query_row("SELECT person_id, embedding FROM speakers WHERE id = ?1", [speaker], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()?;
-    let Some((Some(person), Some(blob))) = row else { return Ok(()) };
-    let e = from_blob(&blob);
-    let old: Option<(Vec<u8>, i64)> = conn
-        .query_row("SELECT embedding, samples FROM voiceprints WHERE person_id = ?1", [&person], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()?;
-    let (mean, n) = match old {
-        Some((b, n)) => {
-            let v = from_blob(&b);
-            (normalize(v.iter().zip(&e).map(|(a, x)| a * n as f32 + x).collect()), n + 1)
-        }
-        None => (e, 1),
+/// After the user names (or renames) a speaker: rebuild the voiceprints of the person it now
+/// belongs to and of `before`, the one it was taken from. Built from every speaker the user
+/// named by hand, so a wrong name is undone by correcting it and naming twice counts once.
+pub fn enroll(conn: &Connection, speaker: &str, before: Option<&str>) -> Result<()> {
+    let now: Option<String> = conn.query_row("SELECT person_id FROM speakers WHERE id = ?1", [speaker], |r| r.get(0)).optional()?.flatten();
+    for person in [before.map(String::from), now].into_iter().flatten() {
+        rebuild(conn, &person)?;
+    }
+    Ok(())
+}
+
+fn rebuild(conn: &Connection, person: &str) -> Result<()> {
+    let mut st = conn.prepare("SELECT embedding FROM speakers WHERE person_id = ?1 AND match = 'manual' AND embedding IS NOT NULL")?;
+    let voices = st.query_map([person], |r| r.get::<_, Vec<u8>>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let Some(first) = voices.first() else {
+        conn.execute("DELETE FROM voiceprints WHERE person_id = ?1", [person])?;
+        return Ok(());
     };
+    let mut sum = vec![0f32; from_blob(first).len()];
+    for v in &voices {
+        sum.iter_mut().zip(from_blob(v)).for_each(|(s, x)| *s += x);
+    }
     conn.execute(
         "INSERT INTO voiceprints (person_id, embedding, samples, updated_at) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(person_id) DO UPDATE SET embedding = ?2, samples = ?3, updated_at = ?4",
-        params![person, to_blob(&mean), n, crate::db::now_ms()],
+        params![person, to_blob(&normalize(sum)), voices.len() as i64, crate::db::now_ms()],
     )?;
     Ok(())
 }
@@ -220,9 +226,9 @@ mod tests {
         let ahmet = speaker(&conn, "m1", 0, &[1.0, 0.1, 0.0]);
         let ayse = speaker(&conn, "m1", 1, &[0.0, 1.0, 0.1]);
         db::name_speaker(&conn, &ahmet, "Ahmet").unwrap();
-        enroll(&conn, &ahmet).unwrap();
+        enroll(&conn, &ahmet, None).unwrap();
         db::name_speaker(&conn, &ayse, "Ayşe").unwrap();
-        enroll(&conn, &ayse).unwrap();
+        enroll(&conn, &ayse, None).unwrap();
 
         // Next meeting: Ahmet's voice again, a stranger, and nobody else.
         let again = speaker(&conn, "m2", 0, &[0.95, 0.15, 0.05]);
@@ -237,6 +243,28 @@ mod tests {
     }
 
     #[test]
+    fn a_corrected_name_moves_the_voice() {
+        let conn = db::open(&tempfile::tempdir().unwrap().keep().join("k.db")).unwrap();
+        for m in ["m1", "m2"] {
+            db::create_meeting(&conn, m, "in_person", "").unwrap();
+        }
+        // Veli's voice is first named Ali by mistake, then corrected.
+        let v = speaker(&conn, "m1", 0, &[1.0, 0.0, 0.1]);
+        db::name_speaker(&conn, &v, "Ali").unwrap();
+        enroll(&conn, &v, None).unwrap();
+        let ali: String = conn.query_row("SELECT person_id FROM speakers WHERE id = ?1", [&v], |r| r.get(0)).unwrap();
+        db::name_speaker(&conn, &v, "Veli").unwrap();
+        enroll(&conn, &v, Some(&ali)).unwrap();
+        let prints: i64 = conn.query_row("SELECT count(*) FROM voiceprints WHERE person_id = ?1", [&ali], |r| r.get(0)).unwrap();
+        assert_eq!(prints, 0, "Ali has no voice left");
+        let again = speaker(&conn, "m2", 0, &[0.98, 0.02, 0.1]);
+        match_meeting(&conn, "m2").unwrap();
+        let name: Option<String> =
+            conn.query_row("SELECT p.name FROM speakers s JOIN people p ON p.id = s.person_id WHERE s.id = ?1", [&again], |r| r.get(0)).optional().unwrap();
+        assert_eq!(name.as_deref(), Some("Veli"));
+    }
+
+    #[test]
     fn one_person_is_matched_once_per_meeting() {
         let conn = db::open(&tempfile::tempdir().unwrap().keep().join("k.db")).unwrap();
         for m in ["m1", "m2"] {
@@ -244,7 +272,7 @@ mod tests {
         }
         let a = speaker(&conn, "m1", 0, &[1.0, 0.0]);
         db::name_speaker(&conn, &a, "Ahmet").unwrap();
-        enroll(&conn, &a).unwrap();
+        enroll(&conn, &a, None).unwrap();
         let close = speaker(&conn, "m2", 0, &[1.0, 0.05]);
         let closer = speaker(&conn, "m2", 1, &[1.0, 0.01]);
         assert_eq!(match_meeting(&conn, "m2").unwrap(), 1);

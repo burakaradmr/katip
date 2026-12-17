@@ -460,31 +460,43 @@ async fn events(
 fn spawn_worker(srv: Srv, mut rx: mpsc::UnboundedReceiver<(Arc<User>, String)>) {
     tokio::spawn(async move {
         while let Some((user, id)) = rx.recv().await {
-            let notify = || srv.emit(&user, "meeting:status", json!(id));
-            #[cfg(feature = "voice")]
-            let voices = |m: &str| -> anyhow::Result<()> {
-                let Some(ex) = &srv.voice else { return Ok(()) };
-                voice::embed_meeting(ex, &user.db, m)?;
-                voice::match_meeting(&user.db.lock().unwrap(), m)?;
-                Ok(())
-            };
-            #[cfg(feature = "voice")]
-            let match_voices: Option<&(dyn Fn(&str) -> anyhow::Result<()> + Sync)> = Some(&voices);
-            #[cfg(not(feature = "voice"))]
-            let match_voices = None;
-            let cx = stages::Ctx {
-                db: &user.db,
-                settings: user.settings.lock().unwrap().clone(),
-                deepgram_key: user.key("deepgram"),
-                llm: user.llm_mode(),
-                notify: &notify,
-                match_voices,
-            };
-            if let Err(e) = stages::run(&cx, &id).await {
-                eprintln!("[{}] {id}: {e:#}", user.id);
+            // Each meeting in its own task: a panic in one must not stop the queue for everyone.
+            if let Err(e) = tokio::spawn(process(srv.clone(), user.clone(), id.clone())).await {
+                eprintln!("[{}] {id}: iş çöktü: {e}", user.id);
+                let conn = user.db.lock().unwrap_or_else(|p| p.into_inner());
+                let _ = db::set_status(&conn, &id, "failed", Some("beklenmeyen bir hata oluştu"));
+                drop(conn);
+                user.db.clear_poison();
+                srv.emit(&user, "meeting:status", json!(id));
             }
         }
     });
+}
+
+async fn process(srv: Srv, user: Arc<User>, id: String) {
+    let notify = || srv.emit(&user, "meeting:status", json!(id));
+    #[cfg(feature = "voice")]
+    let voices = |m: &str| -> anyhow::Result<()> {
+        let Some(ex) = &srv.voice else { return Ok(()) };
+        voice::embed_meeting(ex, &user.db, m)?;
+        voice::match_meeting(&user.db.lock().unwrap(), m)?;
+        Ok(())
+    };
+    #[cfg(feature = "voice")]
+    let match_voices: Option<&(dyn Fn(&str) -> anyhow::Result<()> + Sync)> = Some(&voices);
+    #[cfg(not(feature = "voice"))]
+    let match_voices = None;
+    let cx = stages::Ctx {
+        db: &user.db,
+        settings: user.settings.lock().unwrap().clone(),
+        deepgram_key: user.key("deepgram"),
+        llm: user.llm_mode(),
+        notify: &notify,
+        match_voices,
+    };
+    if let Err(e) = stages::run(&cx, &id).await {
+        eprintln!("[{}] {id}: {e:#}", user.id);
+    }
 }
 
 /// After a restart: queue every meeting that did not finish.

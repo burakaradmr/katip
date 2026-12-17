@@ -65,9 +65,13 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
         }
         "name_speaker" => {
             let speaker: String = arg(a, "speakerId")?;
+            let before: Option<String> = conn
+                .query_row("SELECT person_id FROM speakers WHERE id = ?1", [&speaker], |r| r.get(0))
+                .ok()
+                .flatten();
             db::name_speaker(&conn, &speaker, &arg::<String>(a, "name")?)?;
-            // Learn this voice for the next meetings.
-            crate::voice::enroll(&conn, &speaker)?;
+            // Learn this voice for the next meetings (and drop it from a wrong earlier name).
+            crate::voice::enroll(&conn, &speaker, before.as_deref())?;
             ok(())
         }
         "list_people" => ok(db::people(&conn)?),
