@@ -232,14 +232,15 @@ pub async fn run_claude_cli(prompt: &str) -> Result<String> {
                 continue;
             }
         };
-        child
-            .stdin
-            .take()
-            .context("stdin")?
-            .write_all(prompt.as_bytes())
-            .await?;
-        // A CLI waiting on a sign-in or trust prompt would hold the queue forever; kill_on_drop ends it.
-        let out = tokio::time::timeout(std::time::Duration::from_secs(15 * 60), child.wait_with_output())
+        let mut stdin = child.stdin.take().context("stdin")?;
+        let run = async move {
+            stdin.write_all(prompt.as_bytes()).await?;
+            drop(stdin); // EOF: the CLI starts once the prompt is complete
+            child.wait_with_output().await
+        };
+        // A CLI waiting on a sign-in or trust prompt reads nothing and answers nothing; the limit
+        // covers writing the prompt too. Dropping the child on timeout kills it (kill_on_drop).
+        let out = tokio::time::timeout(std::time::Duration::from_secs(15 * 60), run)
             .await
             .context("claude CLI 15 dakikada yanıt vermedi")??;
         if !out.status.success() {

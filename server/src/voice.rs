@@ -81,7 +81,9 @@ impl Extractor {
     }
 
     fn embed(&self, samples: Vec<f32>) -> Result<Vec<f32>> {
-        self.0.lock().unwrap().compute_speaker_embedding(samples, RATE as u32).map_err(|e| anyhow::anyhow!("{e}"))
+        // One panic in the model must not poison it for every later meeting of every user.
+        let mut ex = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        ex.compute_speaker_embedding(samples, RATE as u32).map_err(|e| anyhow::anyhow!("{e}"))
     }
 }
 

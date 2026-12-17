@@ -317,33 +317,45 @@ async fn upload(
     }
     let id = existing.clone().unwrap_or_else(db::new_id);
     let audio = user.dir.join("audio");
-    let raw = audio.join(format!("{id}.upload.{ext}"));
+    // Per-request temp names: a retry sent while the first upload still streams must not
+    // write into the same file.
+    let nonce = db::new_id();
+    let raw = audio.join(format!("{id}.{nonce}.upload.{ext}"));
+    let tmp = audio.join(format!("{id}.{nonce}.wav"));
     let wav = audio.join(format!("{id}.wav"));
 
     save_body(body, &raw).await?;
 
     if ext == "wav" {
-        tokio::fs::rename(&raw, &wav).await.map_err(anyhow::Error::from)?;
+        tokio::fs::rename(&raw, &tmp).await.map_err(anyhow::Error::from)?;
     } else {
         // 16 kHz PCM with a plain 44-byte header, which wav::extract_clip expects.
         let out = tokio::process::Command::new("ffmpeg")
             .args(["-nostdin", "-y", "-protocol_whitelist", "file", "-f", demuxer, "-i"])
             .arg(&raw)
             .args(["-ar", "16000", "-c:a", "pcm_s16le", "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact"])
-            .arg(&wav)
+            .arg(&tmp)
             .output()
             .await;
         let _ = tokio::fs::remove_file(&raw).await;
         let out = out.context("ffmpeg çalıştırılamadı")?;
         if !out.status.success() {
+            let _ = tokio::fs::remove_file(&tmp).await;
             let msg = String::from_utf8_lossy(&out.stderr);
             return Err(anyhow::anyhow!("ses dönüştürülemedi: {}", msg.lines().last().unwrap_or("")).into());
         }
     }
 
-    let duration_ms = wav_duration_ms(&wav).unwrap_or(0);
+    let duration_ms = wav_duration_ms(&tmp).unwrap_or(0);
     {
         let conn = user.db.lock().unwrap();
+        // The other of two parallel uploads got here first: keep its meeting.
+        if !known && db::get_meeting(&conn, &id)?.is_some() {
+            drop(conn);
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(Json(json!(id)));
+        }
+        std::fs::rename(&tmp, &wav).map_err(anyhow::Error::from)?;
         if known {
             conn.execute("UPDATE meetings SET audio_path = ?2 WHERE id = ?1", rusqlite::params![id, wav.to_string_lossy()])
                 .map_err(anyhow::Error::from)?;
@@ -501,9 +513,12 @@ async fn process(srv: Srv, user: Arc<User>, id: String) {
     #[cfg(feature = "voice")]
     let voices = |m: &str| -> anyhow::Result<()> {
         let Some(ex) = &srv.voice else { return Ok(()) };
-        voice::embed_meeting(ex, &user.db, m)?;
-        voice::match_meeting(&user.db.lock().unwrap(), m)?;
-        Ok(())
+        // Seconds of CPU per meeting: let the runtime move other users' requests off this thread.
+        tokio::task::block_in_place(|| -> anyhow::Result<()> {
+            voice::embed_meeting(ex, &user.db, m)?;
+            voice::match_meeting(&user.db.lock().unwrap(), m)?;
+            Ok(())
+        })
     };
     #[cfg(feature = "voice")]
     let match_voices: Option<&(dyn Fn(&str) -> anyhow::Result<()> + Sync)> = Some(&voices);
