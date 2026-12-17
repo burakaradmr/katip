@@ -46,6 +46,8 @@ import { ChatPanel } from "./ChatPanel";
 import { TasksView } from "./TasksView";
 import { TemplatesView } from "./TemplatesView";
 import { OverviewView } from "./OverviewView";
+import { Kbd } from "@/components/ui/kbd";
+import { CommandPalette } from "./CommandPalette";
 
 export type View =
   | { kind: "overview" }
@@ -127,6 +129,12 @@ export default function App() {
 
   return (
     <SidebarProvider className="relative h-svh overflow-clip">
+      <CommandPalette
+        recording={!!recording}
+        onNavigate={(kind) => setView({ kind } as View)}
+        onOpenMeeting={(id) => setView({ kind: "meeting", id })}
+        onStart={start}
+      />
       <Sidebar collapsible="icon" variant="inset">
         <SidebarHeader data-tauri-drag-region className="h-14 justify-center">
           <SidebarMenuButton onClick={() => setView({ kind: "overview" })}>
@@ -200,6 +208,11 @@ export default function App() {
             <div className="relative px-0.5">
               <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <SidebarInput placeholder="Toplantılarda ara…" value={query} onChange={(e) => setQuery(e.target.value)} className="pl-8" />
+              {!isMobile && !query && (
+                <Kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2" title="Komut paleti">
+                  {/Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘K" : "Ctrl K"}
+                </Kbd>
+              )}
             </div>
             {tags.length > 0 && (
               <div className="flex flex-wrap gap-1 px-0.5 pt-2">
