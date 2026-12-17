@@ -62,7 +62,8 @@ jobs:
       - if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
-          shopt -s globstar nullglob
-          gh release upload "$GITHUB_REF_NAME" app/src-tauri/target/**/bundle/{nsis,msi,dmg}/*.{exe,msi,dmg} --clobber
+          # find, not globstar: macOS ships bash 3.2.
+          find app/src-tauri/target -path '*/bundle/*' \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' \) -print0 \
+            | xargs -0 gh release upload "$GITHUB_REF_NAME" --clobber
         env:
           GH_TOKEN: ${{ github.token }}
