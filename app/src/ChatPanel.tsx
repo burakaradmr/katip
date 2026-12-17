@@ -29,7 +29,14 @@ export function ChatPanel(props: { meetingId: string | null }) {
     liveChat.current = selected;
     if (!selected) return setHistory([]);
     setHistory(null);
-    api.getChat(selected).then((msgs) => setHistory(msgs.map((m, i) => ({ id: `${selected}-${i}`, role: m.role, text: m.text }))));
+    let stale = false; // a slow answer for the chat picked before must not show under this one
+    api.getChat(selected).then(
+      (msgs) => !stale && setHistory(msgs.map((m, i) => ({ id: `${selected}-${i}`, role: m.role, text: m.text }))),
+      () => !stale && setHistory([]),
+    );
+    return () => {
+      stale = true;
+    };
   }, [selected]);
 
   const mentions: ChatMention[] = useMemo(

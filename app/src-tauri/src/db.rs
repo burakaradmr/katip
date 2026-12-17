@@ -17,6 +17,8 @@ const MIGRATIONS: &[&str] = &[
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("open db {}", path.display()))?;
+    // The app and `katip --mcp` share the file: wait for the other's write instead of failing.
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
     init(&conn)?;
     Ok(conn)
 }
