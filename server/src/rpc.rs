@@ -75,6 +75,8 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
             ok(())
         }
         "list_people" => ok(db::people(&conn)?),
+        "people_overview" => ok(db::people_overview(&conn)?),
+        "person_meetings" => ok(db::person_meetings(&conn, &arg::<String>(a, "name")?)?),
         "update_meeting" => ok(db::update_text_field(&conn, &arg::<String>(a, "id")?, &arg::<String>(a, "field")?, &arg::<String>(a, "value")?)?),
         "add_task" => ok(db::add_task(&conn, &arg::<String>(a, "meetingId")?, &arg::<String>(a, "text")?)?),
         "edit_task" => ok(db::edit_task(&conn, &arg::<String>(a, "id")?, &arg::<String>(a, "text")?)?),

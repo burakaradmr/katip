@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   CheckSquareIcon,
+  ContactRoundIcon,
   LayoutDashboardIcon,
   LayoutTemplateIcon,
   LogInIcon,
@@ -50,12 +51,14 @@ import { TemplatesView } from "./TemplatesView";
 import { OverviewView } from "./OverviewView";
 import { Kbd } from "@/components/ui/kbd";
 import { CommandPalette } from "./CommandPalette";
+import { PeopleView } from "./PeopleView";
 
 export type View =
   | { kind: "overview" }
   | { kind: "meeting"; id: string; find?: string }
   | { kind: "chat"; draft?: string }
   | { kind: "tasks" }
+  | { kind: "people" }
   | { kind: "templates" }
   | { kind: "settings" };
 
@@ -63,6 +66,7 @@ const NAV: { kind: View["kind"]; title: string; icon: ReactNode }[] = [
   { kind: "overview", title: "Genel bakış", icon: <LayoutDashboardIcon /> },
   { kind: "chat", title: "Toplantılarına sor", icon: <SparklesIcon /> },
   { kind: "tasks", title: "Görevler", icon: <CheckSquareIcon /> },
+  { kind: "people", title: "Kişiler", icon: <ContactRoundIcon /> },
   { kind: "templates", title: "Şablonlar", icon: <LayoutTemplateIcon /> },
 ];
 
@@ -357,6 +361,9 @@ export default function App() {
                 </div>
               )}
               {view.kind === "tasks" && <TasksView onOpenMeeting={(id) => setView({ kind: "meeting", id })} onChanged={refresh} />}
+              {view.kind === "people" && (
+                <PeopleView onOpenMeeting={(id) => setView({ kind: "meeting", id })} onAsk={(draft) => setView({ kind: "chat", draft })} onChanged={refresh} />
+              )}
               {view.kind === "templates" && <TemplatesView />}
               {view.kind === "settings" && <SettingsView onSaved={() => api.setupStatus().then(setSetup)} />}
             </motion.div>

@@ -124,6 +124,8 @@ export const api = {
   getSpeakerClip: (speakerId: string) => invoke<ArrayBuffer>("get_speaker_clip", { speakerId }),
   nameSpeaker: (speakerId: string, name: string) => invoke<void>("name_speaker", { speakerId, name }),
   listPeople: () => invoke<string[]>("list_people"),
+  peopleOverview: () => invoke<PersonRow[]>("people_overview"),
+  personMeetings: (name: string) => invoke<MeetingRow[]>("person_meetings", { name }),
   updateMeeting: (id: string, field: "title" | "summary_md" | "scratchpad_md", value: string) =>
     invoke<void>("update_meeting", { id, field, value }),
   setTaskDone: (id: string, done: boolean) => invoke<void>("set_task_done", { id, done }),
@@ -145,6 +147,13 @@ export const api = {
   listChats: (meetingId: string | null) => invoke<ChatRow[]>("list_chats", { meetingId }),
   getChat: (chatId: string) => invoke<ChatMessage[]>("get_chat", { chatId }),
 };
+
+export interface PersonRow {
+  name: string;
+  meetings: number;
+  last_met: number | null;
+  open_tasks: number;
+}
 
 export interface ChatRow {
   id: string;

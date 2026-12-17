@@ -539,6 +539,40 @@ pub fn people(conn: &Connection) -> Result<Vec<String>> {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+#[derive(Serialize, Debug, PartialEq)]
+pub struct PersonRow {
+    pub name: String,
+    pub meetings: i64,
+    pub last_met: Option<i64>,
+    pub open_tasks: i64,
+}
+
+/// Everyone named in the library: in how many meetings, when last, and their open tasks.
+pub fn people_overview(conn: &Connection) -> Result<Vec<PersonRow>> {
+    let mut st = conn.prepare(
+        "SELECT p.name,
+                (SELECT COUNT(DISTINCT s.meeting_id) FROM speakers s WHERE s.person_id = p.id),
+                (SELECT MAX(m.started_at) FROM speakers s JOIN meetings m ON m.id = s.meeting_id WHERE s.person_id = p.id),
+                (SELECT COUNT(*) FROM tasks t WHERE t.assignee_id = p.id AND t.done = 0)
+         FROM people p ORDER BY 3 IS NULL, 3 DESC, p.name",
+    )?;
+    let rows = st.query_map([], |r| Ok(PersonRow { name: r.get(0)?, meetings: r.get(1)?, last_met: r.get(2)?, open_tasks: r.get(3)? }))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// The meetings a person spoke in, newest first.
+pub fn person_meetings(conn: &Connection, name: &str) -> Result<Vec<MeetingRow>> {
+    let mut st = conn.prepare(
+        "SELECT m.id, m.title, m.started_at, m.ended_at, m.status, m.short_summary FROM meetings m
+         WHERE m.id IN (SELECT s.meeting_id FROM speakers s JOIN people p ON p.id = s.person_id WHERE p.name = ?1 COLLATE NOCASE)
+         ORDER BY m.started_at DESC LIMIT 500",
+    )?;
+    let rows = st.query_map([name.trim()], |r| {
+        Ok(MeetingRow { id: r.get(0)?, title: r.get(1)?, started_at: r.get(2)?, ended_at: r.get(3)?, status: r.get(4)?, short_summary: r.get(5)? })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 pub struct NewTask {
     pub text: String,
@@ -1417,6 +1451,11 @@ mod tests {
         save_notes(&mut c, "t1", "Bütçe planı", "k", "## Özet", &[]).unwrap();
         assert_eq!(get_meeting(&c, "t1").unwrap().unwrap().row.title, "Bütçe planı");
         assert_eq!(d.tasks[0].assignee.as_deref(), Some("Ayşe"));
+        let ov = people_overview(&c).unwrap();
+        let ayse = ov.iter().find(|p| p.name == "Ayşe").unwrap();
+        assert_eq!((ayse.meetings, ayse.open_tasks), (1, 1));
+        assert!(ayse.last_met.is_some());
+        assert_eq!(person_meetings(&c, "ayşe").unwrap().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["m1"]);
         assert_eq!(d.tasks[0].due.as_deref(), Some("2026-12-19"));
         set_task_due(&c, &d.tasks[0].id, Some("cuma")).unwrap();
         assert_eq!(tasks(&c, "m1").unwrap()[0].due, None, "only dates are kept");

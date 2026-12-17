@@ -193,6 +193,16 @@ fn list_people(state: State<AppState>) -> CmdResult<Vec<String>> {
 }
 
 #[tauri::command]
+fn people_overview(state: State<AppState>) -> CmdResult<Vec<db::PersonRow>> {
+    db::people_overview(&state.db.lock().unwrap()).map_err(anyerr)
+}
+
+#[tauri::command]
+fn person_meetings(state: State<AppState>, name: String) -> CmdResult<Vec<db::MeetingRow>> {
+    db::person_meetings(&state.db.lock().unwrap(), &name).map_err(anyerr)
+}
+
+#[tauri::command]
 fn update_meeting(
     state: State<AppState>,
     id: String,
@@ -531,6 +541,8 @@ pub fn run() {
             meeting_audio_path,
             name_speaker,
             list_people,
+            people_overview,
+            person_meetings,
             update_meeting,
             set_task_done,
             add_task,

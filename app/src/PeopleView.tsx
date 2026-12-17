@@ -1,0 +1,127 @@
+import { useEffect, useState } from "react";
+import { ArrowLeftIcon, ContactRoundIcon, SparklesIcon } from "lucide-react";
+import { api, formatClock, formatDate, MeetingRow, PersonRow, TaskWithMeeting } from "@/api";
+import { Card } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { EmptyState, PageTitle } from "@/components/app-ui";
+import { DueDate } from "./DueDate";
+
+const Initial = ({ name }: { name: string }) => (
+  <span className="grid size-8 shrink-0 place-items-center rounded-full bg-muted text-sm font-semibold">{name.slice(0, 1).toLocaleUpperCase("tr")}</span>
+);
+
+/** Everyone named in the library; one person's meetings and open tasks. */
+export function PeopleView(props: { onOpenMeeting: (id: string) => void; onAsk: (question: string) => void; onChanged: () => void }) {
+  const [people, setPeople] = useState<PersonRow[] | null>(null);
+  const [sel, setSel] = useState<string | null>(null);
+  useEffect(() => {
+    api.peopleOverview().then(setPeople, () => setPeople([]));
+  }, [sel]);
+
+  if (sel) return <Person name={sel} onBack={() => setSel(null)} onOpenMeeting={props.onOpenMeeting} onAsk={props.onAsk} onChanged={props.onChanged} />;
+  return (
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
+      <PageTitle title="Kişiler" description="Toplantılarda isim verdiğin herkes." />
+      {people && people.length === 0 ? (
+        <EmptyState icon={<ContactRoundIcon />} title="Henüz kimse yok">
+          Bir toplantıda konuşmacıya isim verince burada görünür.
+        </EmptyState>
+      ) : (
+        <Card className="gap-0 py-1 shadow-none dark:ring-0">
+          <ul>
+            {(people ?? []).map((p) => (
+              <li key={p.name} className="border-b last:border-b-0">
+                <button className="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-muted/40" onClick={() => setSel(p.name)}>
+                  <Initial name={p.name} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium">{p.name}</span>
+                    <span className="block text-xs text-muted-foreground">
+                      {p.meetings} toplantı{p.last_met ? ` · son ${formatDate(p.last_met)}` : ""}
+                    </span>
+                  </span>
+                  {p.open_tasks > 0 && <Badge variant="outline">{p.open_tasks} açık görev</Badge>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function Person(props: { name: string; onBack: () => void; onOpenMeeting: (id: string) => void; onAsk: (question: string) => void; onChanged: () => void }) {
+  const [meetings, setMeetings] = useState<MeetingRow[]>([]);
+  const [tasks, setTasks] = useState<TaskWithMeeting[]>([]);
+  const load = () => {
+    api.personMeetings(props.name).then(setMeetings, () => {});
+    api.allTasks(false).then((t) => setTasks(t.filter((x) => x.assignee?.toLocaleLowerCase("tr") === props.name.toLocaleLowerCase("tr"))), () => {});
+  };
+  useEffect(load, [props.name]);
+
+  return (
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
+      <div className="flex items-center gap-3">
+        <Button size="icon-sm" variant="ghost" aria-label="Kişiler" onClick={props.onBack}>
+          <ArrowLeftIcon />
+        </Button>
+        <Initial name={props.name} />
+        <h1 className="flex-1 font-heading text-xl font-semibold tracking-tight">{props.name}</h1>
+        <Button size="sm" variant="outline" onClick={() => props.onAsk(`${props.name} ile en son neler konuştuk? Ondan beklenen ve ona söz verdiğimiz işler neler?`)}>
+          <SparklesIcon /> {props.name} hakkında sor
+        </Button>
+      </div>
+
+      <section className="flex flex-col gap-2">
+        <h2 className="text-sm font-medium">Açık görevleri</h2>
+        {tasks.length === 0 ? (
+          <p className="text-sm text-muted-foreground">Açık görevi yok.</p>
+        ) : (
+          <Card className="gap-0 py-1 shadow-none dark:ring-0">
+            <ul>
+              {tasks.map((t) => (
+                <li key={t.id} className="group flex items-center gap-3 border-b px-4 py-2.5 last:border-b-0">
+                  <input
+                    type="checkbox"
+                    className="size-4 accent-foreground"
+                    checked={t.done}
+                    aria-label="Tamamlandı"
+                    onChange={(e) => api.setTaskDone(t.id, e.target.checked).then(() => (load(), props.onChanged()))}
+                  />
+                  <span className="flex-1 text-sm">{t.text}</span>
+                  <DueDate due={t.due} done={t.done} onChange={(due) => api.setTaskDue(t.id, due).then(load)} />
+                  {t.meeting_id && (
+                    <Button variant="link" size="sm" className="h-auto px-0 text-xs text-muted-foreground" onClick={() => props.onOpenMeeting(t.meeting_id!)}>
+                      {t.meeting_title}
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </Card>
+        )}
+      </section>
+
+      <section className="flex flex-col gap-2">
+        <h2 className="text-sm font-medium">Toplantılar</h2>
+        <Card className="gap-0 py-1 shadow-none dark:ring-0">
+          <ul>
+            {meetings.map((m) => (
+              <li key={m.id} className="border-b last:border-b-0">
+                <button className="flex w-full items-baseline gap-3 px-4 py-2.5 text-left hover:bg-muted/40" onClick={() => props.onOpenMeeting(m.id)}>
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium">{m.title}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                    {formatDate(m.started_at)}
+                    {m.ended_at && ` · ${formatClock(m.ended_at - m.started_at)}`}
+                  </span>
+                </button>
+              </li>
+            ))}
+            {meetings.length === 0 && <li className="px-4 py-2.5 text-sm text-muted-foreground">Toplantı yok.</li>}
+          </ul>
+        </Card>
+      </section>
+    </div>
+  );
+}
