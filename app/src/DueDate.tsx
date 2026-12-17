@@ -37,7 +37,7 @@ export function DueDate(props: { due: string | null; done: boolean; onChange: (d
         onClick={() => input.current?.showPicker?.()}
         className={cn(
           "flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs whitespace-nowrap transition-colors hover:bg-muted [&_svg]:size-3.5",
-          props.due ? "text-muted-foreground" : "text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
+          props.due ? "text-muted-foreground" : "text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-60",
           soon && "text-foreground",
           late && "text-destructive",
           props.done && "line-through",

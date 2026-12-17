@@ -39,7 +39,7 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
                   initial={{ opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0, transition: { ...SPRING, delay: Math.min(i, 10) * 0.02 } }}
                   exit={{ opacity: 0, height: 0 }}
-                  className="group flex items-center gap-3 border-b px-4 py-2.5 last:border-b-0"
+                  className="group flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2.5 last:border-b-0"
                 >
                   <input
                     type="checkbox"
@@ -48,15 +48,25 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
                     aria-label="Tamamlandı"
                     onChange={(e) => api.setTaskDone(t.id, e.target.checked).then(() => (load(), props.onChanged()))}
                   />
-                  <span className={cn("flex-1 text-sm", t.done && "text-muted-foreground line-through")}>{t.text}</span>
-                  <DueDate due={t.due} done={t.done} onChange={(due) => api.setTaskDue(t.id, due).then(load)} />
-                  {t.assignee && <Badge variant="outline">{t.assignee}</Badge>}
-                  {t.meeting_id && (
-                    <Button variant="link" size="sm" className="h-auto px-0 text-xs text-muted-foreground" onClick={() => props.onOpenMeeting(t.meeting_id!)}>
-                      {t.meeting_title}
-                      {t.meeting_started_at && ` · ${formatDate(t.meeting_started_at)}`}
-                    </Button>
-                  )}
+                  <span className={cn("min-w-0 flex-1 basis-48 text-sm", t.done && "text-muted-foreground line-through")}>{t.text}</span>
+                  {/* On a phone this wraps under the text, lined up with it (checkbox + gap). */}
+                  <div className="ml-7 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 sm:ml-0">
+                    <DueDate due={t.due} done={t.done} onChange={(due) => api.setTaskDue(t.id, due).then(load)} />
+                    {t.assignee && <Badge variant="outline">{t.assignee}</Badge>}
+                    {t.meeting_id && (
+                      <Button
+                        variant="link"
+                        size="sm"
+                        className="h-auto max-w-full min-w-0 px-0 text-xs text-muted-foreground"
+                        onClick={() => props.onOpenMeeting(t.meeting_id!)}
+                      >
+                        <span className="truncate">
+                          {t.meeting_title}
+                          {t.meeting_started_at && ` · ${formatDate(t.meeting_started_at)}`}
+                        </span>
+                      </Button>
+                    )}
+                  </div>
                 </motion.li>
               ))}
             </AnimatePresence>

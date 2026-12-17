@@ -458,7 +458,7 @@ function Transcript(props: { meetingId: string; segments: Segment[] }) {
                   onClick={() => seek(b[0].start_ms)}
                 >
                   {formatClock(b[0].start_ms)}
-                  <PlayIcon className="size-3 opacity-0 transition-opacity group-hover/t:opacity-100" />
+                  <PlayIcon className="size-3 opacity-0 transition-opacity group-hover/t:opacity-100 pointer-coarse:opacity-60" />
                 </button>
               ) : (
                 <span className="font-mono text-xs text-muted-foreground tabular-nums">{formatClock(b[0].start_ms)}</span>
@@ -544,7 +544,7 @@ function TaskList(props: {
               <DueDate due={t.due} done={t.done} onChange={(due) => props.onDue(t.id, due)} />
               {t.assignee && <Badge variant="outline">{t.assignee}</Badge>}
               <button
-                className="text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-foreground"
+                className="text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-foreground pointer-coarse:opacity-60"
                 title="Sil"
                 onClick={() => props.onEdit(t.id, "")}
               >

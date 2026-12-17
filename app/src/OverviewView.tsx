@@ -107,7 +107,7 @@ export function OverviewView(props: {
                   <TableBody>
                     {props.meetings.slice(0, 6).map((m) => (
                       <TableRow key={m.id} className="h-12 cursor-pointer" onClick={() => props.onOpenMeeting(m.id)}>
-                        <TableCell className="max-w-[260px] truncate pl-6 font-medium">{m.title}</TableCell>
+                        <TableCell className="max-w-[150px] truncate pl-6 font-medium sm:max-w-[260px]">{m.title}</TableCell>
                         <TableCell className="hidden text-muted-foreground sm:table-cell">{formatDate(m.started_at)}</TableCell>
                         <TableCell className="text-right tabular-nums text-muted-foreground">
                           {m.ended_at ? formatClock(m.ended_at - m.started_at) : "—"}
@@ -175,7 +175,7 @@ export function OverviewView(props: {
                         layout
                         exit={{ opacity: 0, height: 0 }}
                         transition={SPRING}
-                        className="group flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-muted/50"
+                        className="group flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg px-3 py-2 hover:bg-muted/50"
                       >
                         <input
                           type="checkbox"
@@ -183,14 +183,22 @@ export function OverviewView(props: {
                           onChange={() => api.setTaskDone(t.id, true).then(loadTasks)}
                           aria-label="Tamamlandı"
                         />
-                        <span className="flex-1 text-sm">{t.text}</span>
-                        <DueDate due={t.due} done={false} onChange={(due) => api.setTaskDue(t.id, due).then(loadTasks)} />
-                        {t.assignee && <span className="text-xs text-muted-foreground">{t.assignee}</span>}
-                        {t.meeting_id && (
-                          <Button variant="link" size="sm" className="h-auto px-0 text-xs text-muted-foreground" onClick={() => props.onOpenMeeting(t.meeting_id!)}>
-                            {t.meeting_title}
-                          </Button>
-                        )}
+                        <span className="min-w-0 flex-1 basis-48 text-sm">{t.text}</span>
+                        {/* On a phone this wraps under the text, lined up with it. */}
+                        <div className="ml-7 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 sm:ml-0">
+                          <DueDate due={t.due} done={false} onChange={(due) => api.setTaskDue(t.id, due).then(loadTasks)} />
+                          {t.assignee && <span className="text-xs text-muted-foreground">{t.assignee}</span>}
+                          {t.meeting_id && (
+                            <Button
+                              variant="link"
+                              size="sm"
+                              className="h-auto max-w-full min-w-0 px-0 text-xs text-muted-foreground"
+                              onClick={() => props.onOpenMeeting(t.meeting_id!)}
+                            >
+                              <span className="truncate">{t.meeting_title}</span>
+                            </Button>
+                          )}
+                        </div>
                       </motion.li>
                     ))}
                   </AnimatePresence>
