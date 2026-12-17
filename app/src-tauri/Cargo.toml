@@ -1,6 +1,6 @@
 [package]
 name = "katip"
-version = "0.1.0"
+version = "0.1.1"
 description = "Meeting recorder and notes"
 authors = ["you"]
 edition = "2024"
