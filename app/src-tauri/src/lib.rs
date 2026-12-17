@@ -198,8 +198,8 @@ fn people_overview(state: State<AppState>) -> CmdResult<Vec<db::PersonRow>> {
 }
 
 #[tauri::command]
-fn rename_person(state: State<AppState>, from: String, to: String) -> CmdResult<()> {
-    db::rename_person(&mut state.db.lock().unwrap(), &from, &to).map(|_| ()).map_err(anyerr)
+fn rename_person(state: State<AppState>, from: String, to: String) -> CmdResult<String> {
+    db::rename_person(&mut state.db.lock().unwrap(), &from, &to).map(|(_, name)| name).map_err(anyerr)
 }
 
 #[tauri::command]

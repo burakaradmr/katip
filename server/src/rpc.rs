@@ -78,10 +78,13 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
         "people_overview" => ok(db::people_overview(&conn)?),
         "rename_person" => {
             let mut conn = conn;
-            let kept = db::rename_person(&mut conn, &arg::<String>(a, "from")?, &arg::<String>(a, "to")?)?;
-            // A merge brings the other's named voices: one voiceprint from all of them.
-            crate::voice::rebuild(&conn, &kept)?;
-            ok(())
+            let (kept, name) = db::rename_person(&mut conn, &arg::<String>(a, "from")?, &arg::<String>(a, "to")?)?;
+            // A merge brings the other's named voices: one voiceprint from all of them. The rename
+            // is already saved, so a failed rebuild is logged, not reported as a failed rename.
+            if let Err(e) = crate::voice::rebuild(&conn, &kept) {
+                eprintln!("[{}] ses izi yeniden kurulamadı: {e:#}", user.id);
+            }
+            ok(name)
         }
         "person_meetings" => ok(db::person_meetings(&conn, &arg::<String>(a, "name")?)?),
         "update_meeting" => ok(db::update_text_field(&conn, &arg::<String>(a, "id")?, &arg::<String>(a, "field")?, &arg::<String>(a, "value")?)?),

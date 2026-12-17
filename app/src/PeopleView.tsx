@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowLeftIcon, ContactRoundIcon, PencilIcon, SparklesIcon } from "lucide-react";
 import { api, formatClock, formatDate, MeetingRow, PersonRow, TaskWithMeeting } from "@/api";
 import { Card } from "@/components/ui/card";
@@ -24,12 +24,7 @@ export function PeopleView(props: { onOpenMeeting: (id: string) => void; onAsk: 
       <Person
         name={sel}
         onBack={() => setSel(null)}
-        onRenamed={async (to) => {
-          // Merged into an existing person: show their name as stored, not as typed.
-          const all = await api.peopleOverview().catch(() => []);
-          setSel(all.find((p) => p.name.toLocaleLowerCase("tr") === to.toLocaleLowerCase("tr"))?.name ?? to);
-          props.onChanged();
-        }}
+        onRenamed={(name) => (setSel(name), props.onChanged())}
         onOpenMeeting={props.onOpenMeeting}
         onAsk={props.onAsk}
         onChanged={props.onChanged}
@@ -76,19 +71,24 @@ function Person(props: {
 }) {
   const [meetings, setMeetings] = useState<MeetingRow[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
+  // Escape removes the input, and the browser then fires blur: that must not rename (a merge can't be undone).
+  const cancelled = useRef(false);
   const [error, setError] = useState<string | null>(null);
   async function rename() {
     const to = editing?.trim();
     setEditing(null);
+    if (cancelled.current) return;
     if (!to || to === props.name) return;
     setError(null);
     // An existing name merges the two (meetings, tasks and voice go to that person).
-    await api.renamePerson(props.name, to).then(() => props.onRenamed(to), (e) => setError(String(e)));
+    await api.renamePerson(props.name, to).then(props.onRenamed, (e) => setError(String(e)));
   }
   const [tasks, setTasks] = useState<TaskWithMeeting[]>([]);
   const load = () => {
     api.personMeetings(props.name).then(setMeetings, () => {});
-    api.allTasks(false).then((t) => setTasks(t.filter((x) => x.assignee?.toLocaleLowerCase("tr") === props.name.toLocaleLowerCase("tr"))), () => {});
+    // Same match as the database (NOCASE folds ASCII letters only), so this list and the count agree.
+    const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+    api.allTasks(false).then((t) => setTasks(t.filter((x) => x.assignee != null && fold(x.assignee) === fold(props.name))), () => {});
   };
   useEffect(load, [props.name]);
 
@@ -107,12 +107,18 @@ function Person(props: {
             value={editing}
             onChange={(e) => setEditing(e.target.value)}
             onBlur={rename}
-            onKeyDown={(e) => (e.key === "Enter" ? e.currentTarget.blur() : e.key === "Escape" && setEditing(null))}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+              if (e.key === "Escape") {
+                cancelled.current = true;
+                setEditing(null);
+              }
+            }}
           />
         ) : (
           <h1 className="flex min-w-0 flex-1 items-center gap-1 font-heading text-xl font-semibold tracking-tight">
             <span className="truncate">{props.name}</span>
-            <Button size="icon-sm" variant="ghost" title="Adını değiştir (var olan bir adla birleştirir)" aria-label="Adını değiştir" onClick={() => setEditing(props.name)}>
+            <Button size="icon-sm" variant="ghost" title="Adını değiştir (var olan bir adla birleştirir)" aria-label="Adını değiştir" onClick={() => ((cancelled.current = false), setEditing(props.name))}>
               <PencilIcon />
             </Button>
           </h1>

@@ -553,7 +553,8 @@ pub fn people_overview(conn: &Connection) -> Result<Vec<PersonRow>> {
         "SELECT p.name,
                 (SELECT COUNT(DISTINCT s.meeting_id) FROM speakers s WHERE s.person_id = p.id),
                 (SELECT MAX(m.started_at) FROM speakers s JOIN meetings m ON m.id = s.meeting_id WHERE s.person_id = p.id),
-                (SELECT COUNT(*) FROM tasks t WHERE t.assignee_id = p.id AND t.done = 0)
+                (SELECT COUNT(*) FROM tasks t WHERE t.done = 0 AND (t.assignee_id = p.id
+                   OR (t.assignee_id IS NULL AND t.assignee_name = p.name COLLATE NOCASE)))
          FROM people p ORDER BY 3 IS NULL, 3 DESC, p.name",
     )?;
     let rows = st.query_map([], |r| Ok(PersonRow { name: r.get(0)?, meetings: r.get(1)?, last_met: r.get(2)?, open_tasks: r.get(3)? }))?;
@@ -561,13 +562,14 @@ pub fn people_overview(conn: &Connection) -> Result<Vec<PersonRow>> {
 }
 
 /// Renames a person. To a name someone else already has, it merges them: speakers and tasks
-/// move to that person and the duplicate goes (with its voiceprint). Returns the kept id.
-pub fn rename_person(conn: &mut Connection, from: &str, to: &str) -> Result<String> {
+/// move to that person and the duplicate goes (with its voiceprint). Tasks that only carry the
+/// old name as heard in a meeting join them too. Returns the kept person's (id, stored name).
+pub fn rename_person(conn: &mut Connection, from: &str, to: &str) -> Result<(String, String)> {
     let to = to.trim();
     anyhow::ensure!(!to.is_empty(), "isim boş olamaz");
     let tx = conn.transaction()?;
-    let src: String = tx
-        .query_row("SELECT id FROM people WHERE name = ?1 COLLATE NOCASE", [from.trim()], |r| r.get(0))
+    let (src, old): (String, String) = tx
+        .query_row("SELECT id, name FROM people WHERE name = ?1 COLLATE NOCASE", [from.trim()], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?
         .context("kişi bulunamadı")?;
     let dst: Option<String> = tx
@@ -585,8 +587,13 @@ pub fn rename_person(conn: &mut Connection, from: &str, to: &str) -> Result<Stri
             dst
         }
     };
+    tx.execute(
+        "UPDATE tasks SET assignee_id = ?1 WHERE assignee_id IS NULL AND assignee_name = ?2 COLLATE NOCASE",
+        [&kept, &old],
+    )?;
+    let name = tx.query_row("SELECT name FROM people WHERE id = ?1", [&kept], |r| r.get(0))?;
     tx.commit()?;
-    Ok(kept)
+    Ok((kept, name))
 }
 
 /// The meetings a person spoke in, newest first.
@@ -1684,11 +1691,11 @@ mod tests {
         name_speaker(&c, &sp[1].id, "Ali").unwrap();
         save_notes(&mut c, "m1", "T", "k", "## Özet", &[NewTask { text: "Ali'nin işi".into(), assignee: Some("Ali".into()), due: None }]).unwrap();
 
-        rename_person(&mut c, "Ayşe", "Ayşe Y.").unwrap();
+        assert_eq!(rename_person(&mut c, "Ayşe", "Ayşe Y.").unwrap().1, "Ayşe Y.");
         assert!(person_meetings(&c, "Ayşe").unwrap().is_empty());
         assert_eq!(person_meetings(&c, "Ayşe Y.").unwrap().len(), 1);
         // To a name that exists: Ali's speaker and task move to Ayşe Y., Ali is gone.
-        rename_person(&mut c, "Ali", "ayşe y.").unwrap();
+        assert_eq!(rename_person(&mut c, "Ali", "ayşe y.").unwrap().1, "Ayşe Y.", "the kept name, as stored");
         let ov = people_overview(&c).unwrap();
         assert_eq!(ov.len(), 1);
         assert_eq!((ov[0].name.as_str(), ov[0].meetings, ov[0].open_tasks), ("Ayşe Y.", 1, 1));

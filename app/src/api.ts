@@ -126,7 +126,8 @@ export const api = {
   listPeople: () => invoke<string[]>("list_people"),
   peopleOverview: () => invoke<PersonRow[]>("people_overview"),
   personMeetings: (name: string) => invoke<MeetingRow[]>("person_meetings", { name }),
-  renamePerson: (from: string, to: string) => invoke<void>("rename_person", { from, to }),
+  /** Returns the kept person's name as stored (a merge keeps the existing one). */
+  renamePerson: (from: string, to: string) => invoke<string>("rename_person", { from, to }),
   updateMeeting: (id: string, field: "title" | "summary_md" | "scratchpad_md", value: string) =>
     invoke<void>("update_meeting", { id, field, value }),
   setTaskDone: (id: string, done: boolean) => invoke<void>("set_task_done", { id, done }),
