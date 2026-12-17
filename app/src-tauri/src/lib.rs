@@ -432,7 +432,6 @@ fn delete_meeting(state: State<AppState>, id: String) -> CmdResult<()> {
     Ok(())
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// Tauri sets only the small window icon, so the taskbar falls back to Windows' icon
 /// cache, which can keep showing an old icon. Give it the big one from the exe itself.
 #[cfg(windows)]
@@ -449,6 +448,7 @@ fn set_taskbar_icon(window: &tauri::WebviewWindow) {
     }
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(
