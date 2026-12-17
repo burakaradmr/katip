@@ -358,13 +358,24 @@ pub fn replace_transcript(
     tx.execute("DELETE FROM speakers WHERE meeting_id = ?1", [meeting_id])?;
     let mut ids: std::collections::HashMap<(i64, i64), (String, i64, i64)> = Default::default();
     for s in segs {
-        let e = ids
-            .entry((s.channel, s.speaker))
-            .or_insert_with(|| (new_id(), 0, 0));
-        if s.end_ms - s.start_ms > e.2 - e.1 {
-            e.1 = s.start_ms;
-            e.2 = s.end_ms.min(s.start_ms + 10_000);
-        }
+        ids.entry((s.channel, s.speaker)).or_insert_with(|| (new_id(), 0, 0));
+    }
+    // The clip is the speaker's longest stretch (1 s or more) with nobody else talking over it,
+    // or their longest turn if they never had one.
+    for ((ch, sp), e) in ids.iter_mut() {
+        let (own, others): (Vec<_>, Vec<_>) = segs
+            .iter()
+            .filter(|s| s.channel == *ch)
+            .partition(|s| s.speaker == *sp);
+        let span = |s: &&RawSegment| (s.start_ms, s.end_ms);
+        let own: Vec<_> = own.iter().map(span).collect();
+        let solo = solo_spans(&own, &others.iter().map(span).collect::<Vec<_>>());
+        let longest = |v: &[(i64, i64)]| v.iter().copied().max_by_key(|(a, b)| b - a);
+        let (a, b) = longest(&solo)
+            .filter(|(a, b)| b - a >= 1000)
+            .or(longest(&own))
+            .unwrap_or_default();
+        (e.1, e.2) = (a, b.min(a + 10_000));
     }
     for ((channel, label), (id, a, b)) in &ids {
         tx.execute(
@@ -393,6 +404,26 @@ pub fn replace_transcript(
     )?;
     tx.commit()?;
     Ok(())
+}
+
+/// The parts of `own` where none of `others` is talking: overlapped speech mixes voices,
+/// so clips and voiceprints are taken from these.
+pub fn solo_spans(own: &[(i64, i64)], others: &[(i64, i64)]) -> Vec<(i64, i64)> {
+    let mut out = Vec::new();
+    for &(mut a, b) in own {
+        let mut cuts: Vec<_> = others.iter().filter(|o| o.0 < b && o.1 > a).copied().collect();
+        cuts.sort();
+        for (oa, ob) in cuts {
+            if oa > a {
+                out.push((a, oa));
+            }
+            a = a.max(ob);
+        }
+        if a < b {
+            out.push((a, b));
+        }
+    }
+    out
 }
 
 /// Speaker Memory, simple form: a speaker on your own mic channel is you, if you have named yourself before.
@@ -1044,6 +1075,25 @@ pub fn memory() -> Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clips_avoid_overtalk() {
+        assert_eq!(solo_spans(&[(0, 10)], &[(2, 4), (3, 5), (9, 12)]), vec![(0, 2), (5, 9)]);
+        assert_eq!(solo_spans(&[(0, 10)], &[(0, 10)]), vec![]);
+        assert_eq!(solo_spans(&[(0, 10)], &[(20, 30)]), vec![(0, 10)]);
+
+        let mut c = open(&tempfile::tempdir().unwrap().keep().join("k.db")).unwrap();
+        create_meeting(&c, "m", "in_person", "").unwrap();
+        // Speaker 0's long turn is talked over in the middle; their clean stretch is 6-9.5 s.
+        let segs = [seg(0, 0, 0, 9_500, "uzun"), seg(0, 1, 2_000, 6_000, "araya girdi")];
+        replace_transcript(&mut c, "m", "test", None, &segs).unwrap();
+        let sp = speakers(&c, "m").unwrap();
+        let s0 = sp.iter().find(|s| s.label == 0).unwrap();
+        assert_eq!((s0.clip_start_ms, s0.clip_end_ms), (Some(6_000), Some(9_500)));
+        // Speaker 1 is never alone: falls back to their own turn.
+        let s1 = sp.iter().find(|s| s.label == 1).unwrap();
+        assert_eq!((s1.clip_start_ms, s1.clip_end_ms), (Some(2_000), Some(6_000)));
+    }
 
     fn seg(channel: i64, speaker: i64, start: i64, end: i64, text: &str) -> RawSegment {
         RawSegment {

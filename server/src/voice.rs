@@ -84,21 +84,35 @@ impl Extractor {
     }
 }
 
+/// Each speaker's (id, channel, solo speech longest first): the voice is embedded only where
+/// nobody else on that channel talks, so overlapping speech can't blend two voices into one print.
+#[cfg(any(feature = "voice", test))]
+fn solo_by_speaker(segs: &[(String, i64, i64, i64)]) -> Vec<(String, i64, Vec<(i64, i64)>)> {
+    let mut ids: Vec<(&String, i64)> = segs.iter().map(|s| (&s.0, s.1)).collect();
+    ids.sort();
+    ids.dedup();
+    ids.into_iter()
+        .map(|(id, ch)| {
+            let (own, others): (Vec<_>, Vec<_>) = segs.iter().filter(|s| s.1 == ch).partition(|s| &s.0 == id);
+            let span = |s: &&(String, i64, i64, i64)| (s.2, s.3);
+            let mut solo = crate::db::solo_spans(&own.iter().map(span).collect::<Vec<_>>(), &others.iter().map(span).collect::<Vec<_>>());
+            solo.sort_by_key(|(a, b)| a - b);
+            (id.clone(), ch, solo)
+        })
+        .collect()
+}
+
 /// Computes and stores an embedding for every speaker of the meeting with enough speech.
 #[cfg(feature = "voice")]
 pub fn embed_meeting(ex: &Extractor, db: &Mutex<Connection>, meeting: &str) -> Result<()> {
     let (wav, speakers) = {
         let conn = db.lock().unwrap();
         let wav: String = conn.query_row("SELECT audio_path FROM meetings WHERE id = ?1", [meeting], |r| r.get(0))?;
-        let mut st = conn.prepare("SELECT id, channel FROM speakers WHERE meeting_id = ?1")?;
-        let sp: Vec<(String, i64)> = st.query_map([meeting], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-        let mut st = conn.prepare("SELECT start_ms, end_ms FROM segments WHERE speaker_id = ?1 ORDER BY end_ms - start_ms DESC")?;
-        let mut out = Vec::new();
-        for (id, ch) in sp {
-            let segs: Vec<(i64, i64)> = st.query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-            out.push((id, ch, segs));
-        }
-        (wav, out)
+        let segs: Vec<(String, i64, i64, i64)> = conn
+            .prepare("SELECT sp.id, sp.channel, s.start_ms, s.end_ms FROM segments s JOIN speakers sp ON sp.id = s.speaker_id WHERE s.meeting_id = ?1")?
+            .query_map([meeting], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        (wav, solo_by_speaker(&segs))
     };
     for (id, ch, segs) in speakers {
         let samples = speaker_samples(&wav, ch, &segs)?;
@@ -185,6 +199,16 @@ mod tests {
         )
         .unwrap();
         id
+    }
+
+    #[test]
+    fn voiceprint_skips_overtalk() {
+        let seg = |id: &str, ch, a, b| (id.to_string(), ch, a, b);
+        // A talks 0-11 s, B cuts in at 4-6 s on the same channel; C is on the other channel.
+        let out = solo_by_speaker(&[seg("a", 0, 0, 11_000), seg("b", 0, 4_000, 6_000), seg("c", 1, 0, 10_000)]);
+        assert_eq!(out[0], ("a".into(), 0, vec![(6_000, 11_000), (0, 4_000)]));
+        assert_eq!(out[1], ("b".into(), 0, vec![]));
+        assert_eq!(out[2], ("c".into(), 1, vec![(0, 10_000)]));
     }
 
     #[test]
