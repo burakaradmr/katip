@@ -172,9 +172,12 @@ fn transcript(r: &DgResponse) -> Transcript {
     }
 }
 
-/// Channels with enough speech that diarization put all on one speaker.
+/// Channels with enough speech that diarization put all on one speaker. In two-channel audio
+/// channel 0 is your own mic, where one voice is expected.
 fn lone_channels(r: &DgResponse) -> Vec<usize> {
-    (0..r.results.channels.len().min(2))
+    let n = r.results.channels.len().min(2);
+    (0..n)
+        .filter(|&ch| n == 1 || ch != 0)
         .filter(|&ch| {
             let w = words(r, ch);
             w.len() >= 15 && w.iter().all(|x| x.speaker == w[0].speaker)
@@ -325,5 +328,11 @@ mod tests {
         assert_eq!((segs[1].start_ms, segs[1].end_ms), (3000, 4900));
         // nova-2 hearing one voice too changes nothing.
         assert!(rediarize(&main, &main, 0).is_none());
+        // Two channels: your own mic (0) is one voice by design; only the other side is checked.
+        let two: DgResponse = serde_json::from_str(&format!(
+            r#"{{"results":{{"channels":[{{"alternatives":[{{"words":[{words3}]}}]}},{{"alternatives":[{{"words":[{words3}]}}]}}]}}}}"#
+        ))
+        .unwrap();
+        assert_eq!(lone_channels(&two), vec![1]);
     }
 }

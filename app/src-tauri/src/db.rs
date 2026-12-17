@@ -276,23 +276,25 @@ pub fn get_meeting(conn: &Connection, id: &str) -> Result<Option<MeetingDetail>>
     Ok(Some(d))
 }
 
-fn speaker_name(person: Option<String>, channel: i64, label: i64) -> (String, bool) {
+/// Channel 0 is your own mic only in an online meeting; in a room or a phone recording
+/// everyone is on channel 0.
+fn speaker_name(person: Option<String>, online: bool, channel: i64, label: i64) -> (String, bool) {
     match person {
         Some(n) => (n, true),
-        None if channel == 0 => ("Sen".into(), false),
+        None if online && channel == 0 => ("Sen".into(), false),
         None => (format!("Konuşmacı {}", label + 1), false),
     }
 }
 
 pub fn speakers(conn: &Connection, meeting_id: &str) -> Result<Vec<Speaker>> {
     let mut st = conn.prepare(
-        "SELECT s.id, s.channel, s.label, p.name, s.clip_start_ms, s.clip_end_ms
-         FROM speakers s LEFT JOIN people p ON p.id = s.person_id
+        "SELECT s.id, s.channel, s.label, p.name, s.clip_start_ms, s.clip_end_ms, m.source = 'online'
+         FROM speakers s LEFT JOIN people p ON p.id = s.person_id JOIN meetings m ON m.id = s.meeting_id
          WHERE s.meeting_id = ?1 ORDER BY s.channel, s.label",
     )?;
     let rows = st.query_map([meeting_id], |r| {
         let (channel, label): (i64, i64) = (r.get(1)?, r.get(2)?);
-        let (name, named) = speaker_name(r.get(3)?, channel, label);
+        let (name, named) = speaker_name(r.get(3)?, r.get(6)?, channel, label);
         Ok(Speaker {
             id: r.get(0)?,
             channel,
@@ -325,8 +327,9 @@ pub fn tasks(conn: &Connection, meeting_id: &str) -> Result<Vec<Task>> {
 
 pub fn transcript(conn: &Connection, meeting_id: &str) -> Result<Vec<SegmentRow>> {
     let mut st = conn.prepare(
-        "SELECT g.id, g.speaker_id, s.channel, s.label, p.name, g.start_ms, g.end_ms, g.text
+        "SELECT g.id, g.speaker_id, s.channel, s.label, p.name, g.start_ms, g.end_ms, g.text, m.source = 'online'
          FROM segments g
+         JOIN meetings m ON m.id = g.meeting_id
          LEFT JOIN speakers s ON s.id = g.speaker_id
          LEFT JOIN people p ON p.id = s.person_id
          WHERE g.meeting_id = ?1 ORDER BY g.start_ms, g.id",
@@ -334,7 +337,7 @@ pub fn transcript(conn: &Connection, meeting_id: &str) -> Result<Vec<SegmentRow>
     let rows = st.query_map([meeting_id], |r| {
         let channel: Option<i64> = r.get(2)?;
         let label: Option<i64> = r.get(3)?;
-        let (speaker_name, _) = speaker_name(r.get(4)?, channel.unwrap_or(1), label.unwrap_or(0));
+        let (speaker_name, _) = speaker_name(r.get(4)?, r.get(8)?, channel.unwrap_or(1), label.unwrap_or(0));
         Ok(SegmentRow {
             id: r.get(0)?,
             speaker_id: r.get(1)?,
@@ -1309,6 +1312,13 @@ mod tests {
         assert_eq!(t.len(), 3);
         assert_eq!(t[0].speaker_name, "Sen");
         assert_eq!(t[1].speaker_name, "Konuşmacı 1");
+
+        // a phone or room recording has everyone on channel 0: nobody is "Sen" by default
+        create_meeting(&c, "p1", "in_person", "p.wav").unwrap();
+        replace_transcript(&mut c, "p1", "mock", None, &[seg(0, 0, 0, 1000, "a"), seg(0, 1, 1000, 2000, "b")]).unwrap();
+        let names: Vec<_> = speakers(&c, "p1").unwrap().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["Konuşmacı 1", "Konuşmacı 2"]);
+        delete_meeting(&c, "p1").unwrap();
 
         // search without diacritics, prefix
         let found = list_meetings(&c, Some("butce"), None, 10).unwrap();
