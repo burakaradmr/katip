@@ -12,7 +12,10 @@ const SUGGESTIONS_MEETING = ["Kim neyi üstlendi?", "Alınan kararlar neler?", "
 const SUGGESTIONS_ALL = ["Bu hafta hangi kararları aldık?", "Açık kalan görevler neler?", "Bütçe en son ne konuşuldu?"];
 
 /** Ask AI. With `meetingId` it answers about that meeting; without, across all meetings. */
-export function ChatPanel(props: { meetingId: string | null }) {
+export const WEEK_QUESTION = "Bu hafta hangi toplantıları yaptık? Alınan kararları, açık görevleri ve yaklaşan son tarihleri özetle.";
+
+export function ChatPanel(props: { meetingId: string | null; draft?: string }) {
+  const [draft, setDraft] = useState<{ text: string } | undefined>(props.draft ? { text: props.draft } : undefined);
   const [chats, setChats] = useState<ChatRow[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [history, setHistory] = useState<ChatMessage[] | null>([]);
@@ -68,6 +71,15 @@ export function ChatPanel(props: { meetingId: string | null }) {
         </select>
       </div>
 
+      {history && !history.length && (
+        <div className="flex flex-wrap gap-1.5">
+          {suggestions.map((q) => (
+            <button key={q} className="rounded-full border px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground" onClick={() => setDraft({ text: q })}>
+              {q}
+            </button>
+          ))}
+        </div>
+      )}
       {history && (
         <ChatComposer
           key={selected ?? "new"}
@@ -79,7 +91,7 @@ export function ChatPanel(props: { meetingId: string | null }) {
                   {
                     id: "hint",
                     role: "assistant",
-                    text: `${props.meetingId ? "Bu toplantı" : "Tüm toplantıların"} hakkında sor. Örnek: ${suggestions.map((s) => `“${s}”`).join(", ")}`,
+                    text: `${props.meetingId ? "Bu toplantı" : "Tüm toplantıların"} hakkında sor; yukarıdaki örneklerden birine dokunabilirsin.`,
                     stopped: true,
                   },
                 ]
@@ -90,6 +102,7 @@ export function ChatPanel(props: { meetingId: string | null }) {
           placeholder={mentions.length ? "Bir şey sor, @ ile birini an…" : "Bir şey sor…"}
           onSend={({ text, model }) => send(text, model)}
           renderAssistant={(t) => <div className="prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(t) }} />}
+          draft={draft}
           className="max-w-none"
           threadClassName="h-[min(56vh,560px)]"
         />

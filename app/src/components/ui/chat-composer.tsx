@@ -57,6 +57,8 @@ export interface ChatComposerProps {
   onSend?: (message: { text: string; attachments: ChatAttachment[]; model: ChatModel }) => Promise<string> | void;
   /** Renders an assistant reply (e.g. Markdown). Defaults to plain text with @mention highlighting. */
   renderAssistant?: (text: string) => React.ReactNode;
+  /** Text put into the input (not sent); a new object puts it there again. */
+  draft?: { text: string };
   className?: string;
   threadClassName?: string;
 }
@@ -185,6 +187,7 @@ export function ChatComposer({
   showModelPicker = true,
   onSend,
   renderAssistant,
+  draft,
   className,
   threadClassName,
 }: ChatComposerProps) {
@@ -197,6 +200,15 @@ export function ChatComposer({
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!draft) return;
+    setText(draft.text);
+    setCaret(draft.text.length);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(draft.text.length, draft.text.length);
+    });
+  }, [draft]);
   const fileRef = useRef<HTMLInputElement>(null);
   const threadRef = useRef<HTMLDivElement>(null);
   const replyTimer = useRef<number | undefined>(undefined);

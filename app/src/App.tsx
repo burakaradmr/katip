@@ -54,7 +54,7 @@ import { CommandPalette } from "./CommandPalette";
 export type View =
   | { kind: "overview" }
   | { kind: "meeting"; id: string; find?: string }
-  | { kind: "chat" }
+  | { kind: "chat"; draft?: string }
   | { kind: "tasks" }
   | { kind: "templates" }
   | { kind: "settings" };
@@ -143,6 +143,7 @@ export default function App() {
         recording={!!recording}
         onNavigate={(kind) => setView({ kind } as View)}
         onOpenMeeting={(id, find) => setView({ kind: "meeting", id, find })}
+        onAsk={(draft) => setView({ kind: "chat", draft })}
         onStart={start}
       />
       <Sidebar collapsible="icon" variant="inset">
@@ -352,7 +353,7 @@ export default function App() {
               )}
               {view.kind === "chat" && (
                 <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4">
-                  <ChatPanel meetingId={null} />
+                  <ChatPanel key={view.draft ?? ""} meetingId={null} draft={view.draft} />
                 </div>
               )}
               {view.kind === "tasks" && <TasksView onOpenMeeting={(id) => setView({ kind: "meeting", id })} onChanged={refresh} />}

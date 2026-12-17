@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "radix-ui";
-import { CheckSquareIcon, LayoutDashboardIcon, LayoutTemplateIcon, MicIcon, SearchIcon, SettingsIcon, SparklesIcon, UsersIcon } from "lucide-react";
+import { CalendarRangeIcon, CheckSquareIcon, LayoutDashboardIcon, LayoutTemplateIcon, MicIcon, SearchIcon, SettingsIcon, SparklesIcon, UsersIcon } from "lucide-react";
 import { api, formatDate, MeetingRow } from "@/api";
+import { WEEK_QUESTION } from "./ChatPanel";
 import { cn } from "@/lib/utils";
 import { Kbd } from "@/components/ui/kbd";
 
@@ -14,6 +15,7 @@ export function CommandPalette(props: {
   recording: boolean;
   onNavigate: (kind: "overview" | "chat" | "tasks" | "templates" | "settings") => void;
   onOpenMeeting: (id: string, find?: string) => void;
+  onAsk: (question: string) => void;
   onStart: (source: "online" | "in_person") => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -61,6 +63,7 @@ export function CommandPalette(props: {
           ]),
       { key: "overview", title: "Genel bakış", icon: <LayoutDashboardIcon />, run: go(() => props.onNavigate("overview")) },
       { key: "chat", title: "Toplantılarına sor", icon: <SparklesIcon />, run: go(() => props.onNavigate("chat")) },
+      { key: "week", title: "Bu haftayı özetle", icon: <CalendarRangeIcon />, run: go(() => props.onAsk(WEEK_QUESTION)) },
       { key: "tasks", title: "Görevler", icon: <CheckSquareIcon />, run: go(() => props.onNavigate("tasks")) },
       { key: "templates", title: "Şablonlar", icon: <LayoutTemplateIcon />, run: go(() => props.onNavigate("templates")) },
       { key: "settings", title: "Ayarlar", icon: <SettingsIcon />, run: go(() => props.onNavigate("settings")) },
