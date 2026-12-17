@@ -13,7 +13,7 @@ const fold = (s: string) => s.toLocaleLowerCase("tr");
 export function CommandPalette(props: {
   recording: boolean;
   onNavigate: (kind: "overview" | "chat" | "tasks" | "templates" | "settings") => void;
-  onOpenMeeting: (id: string) => void;
+  onOpenMeeting: (id: string, find?: string) => void;
   onStart: (source: "online" | "in_person") => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -71,7 +71,7 @@ export function CommandPalette(props: {
       title: m.title,
       hint: formatDate(m.started_at),
       icon: <SearchIcon />,
-      run: go(() => props.onOpenMeeting(m.id)),
+      run: go(() => props.onOpenMeeting(m.id, query.trim() || undefined)),
     }));
     return [...actions.filter((a) => !q || fold(a.title).includes(q)), ...found];
   }, [meetings, query, props]);

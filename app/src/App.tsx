@@ -53,7 +53,7 @@ import { CommandPalette } from "./CommandPalette";
 
 export type View =
   | { kind: "overview" }
-  | { kind: "meeting"; id: string }
+  | { kind: "meeting"; id: string; find?: string }
   | { kind: "chat" }
   | { kind: "tasks" }
   | { kind: "templates" }
@@ -135,7 +135,7 @@ export default function App() {
       <CommandPalette
         recording={!!recording}
         onNavigate={(kind) => setView({ kind } as View)}
-        onOpenMeeting={(id) => setView({ kind: "meeting", id })}
+        onOpenMeeting={(id, find) => setView({ kind: "meeting", id, find })}
         onStart={start}
       />
       <Sidebar collapsible="icon" variant="inset">
@@ -244,7 +244,7 @@ export default function App() {
                     <SidebarMenuButton
                       size="lg"
                       isActive={view.kind === "meeting" && view.id === m.id}
-                      onClick={() => setView({ kind: "meeting", id: m.id })}
+                      onClick={() => setView({ kind: "meeting", id: m.id, find: query.trim() || undefined })}
                       className="h-auto py-1.5"
                     >
                       <div className="flex min-w-0 flex-1 flex-col">
@@ -334,6 +334,7 @@ export default function App() {
               {view.kind === "meeting" && (
                 <MeetingView
                   id={view.id}
+                  find={view.find}
                   isRecording={recording?.meeting_id === view.id}
                   onDeleted={() => {
                     setView({ kind: "overview" });

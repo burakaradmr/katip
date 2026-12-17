@@ -39,13 +39,21 @@ const STAGES: { key: keyof MeetingDetail; label: string }[] = [
   { key: "tasks_status", label: "Görevler" },
 ];
 
-export function MeetingView(props: { id: string; isRecording: boolean; onDeleted: () => void; onChanged: () => void }) {
+export function MeetingView(props: { id: string; find?: string; isRecording: boolean; onDeleted: () => void; onChanged: () => void }) {
   const { id } = props;
   const [m, setM] = useState<MeetingDetail | null>(null);
   const [segments, setSegments] = useState<Segment[]>([]);
   const [tab, setTab] = useState<Tab>(props.isRecording ? "scratchpad" : "summary");
   const [error, setError] = useState<string | null>(null);
   const wasRecording = useRef(props.isRecording);
+  // Opened from a search that hits the transcript: show the transcript, once.
+  const jumped = useRef("");
+  useEffect(() => {
+    const key = `${id}\n${props.find ?? ""}`;
+    if (!props.find || jumped.current === key || !segments.some((s) => hits(s.text, props.find!).length)) return;
+    jumped.current = key;
+    setTab("transcript");
+  }, [id, props.find, segments]);
 
   useEffect(() => {
     if (wasRecording.current && !props.isRecording) setTab("summary");
@@ -191,7 +199,7 @@ export function MeetingView(props: { id: string; isRecording: boolean; onDeleted
           )}
           {tab === "transcript" &&
             (segments.length ? (
-              <Transcript meetingId={id} segments={segments} />
+              <Transcript meetingId={id} segments={segments} find={props.find} />
             ) : (
               <EmptyState icon={<ChatsCircle />} title="Transkript henüz yok">
                 {props.isRecording ? "Kayıt bitince hazırlanır." : "İşleme bitince burada görünür."}
@@ -335,7 +343,31 @@ function Summary(props: { m: MeetingDetail; onSave: (v: string) => void }) {
 /** The transcript with the recording above it: a line's time plays from there, and the
  * line being heard is highlighted. Without a recording (or one that will not load) it is
  * just the text. */
-function Transcript(props: { meetingId: string; segments: Segment[] }) {
+/** Where `find` occurs in `text` ([start, end) pairs), ignoring case the Turkish way. */
+export function hits(text: string, find: string): [number, number][] {
+  const t = text.toLocaleLowerCase("tr");
+  const f = find.trim().toLocaleLowerCase("tr");
+  // Turkish lower-casing keeps lengths (İ→i, I→ı), so indices map back to `text`.
+  if (!f || t.length !== text.length) return [];
+  const out: [number, number][] = [];
+  for (let i = t.indexOf(f); i >= 0; i = t.indexOf(f, i + f.length)) out.push([i, i + f.length]);
+  return out;
+}
+
+function Marked({ text, find }: { text: string; find?: string }) {
+  const h = find ? hits(text, find) : [];
+  if (!h.length) return <>{text}</>;
+  const out: React.ReactNode[] = [];
+  let from = 0;
+  h.forEach(([a, b], i) => {
+    out.push(text.slice(from, a), <mark key={i} className="rounded-sm bg-yellow-300/60 text-inherit dark:bg-yellow-400/30">{text.slice(a, b)}</mark>);
+    from = b;
+  });
+  out.push(text.slice(from));
+  return <>{out}</>;
+}
+
+function Transcript(props: { meetingId: string; segments: Segment[]; find?: string }) {
   const audio = useRef<HTMLAudioElement>(null);
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -396,6 +428,17 @@ function Transcript(props: { meetingId: string; segments: Segment[] }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [player]);
+
+  // The first search hit, once per meeting and query.
+  const scrolled = useRef("");
+  useEffect(() => {
+    const key = `${props.meetingId}\n${props.find ?? ""}`;
+    if (!props.find || scrolled.current === key) return;
+    const el = document.querySelector("[data-hit]");
+    if (!el) return;
+    scrolled.current = key;
+    el.scrollIntoView({ block: "center" });
+  });
 
   // Consecutive lines from the same speaker are shown as one block.
   const blocks: Segment[][] = [];
@@ -462,6 +505,7 @@ function Transcript(props: { meetingId: string; segments: Segment[] }) {
       {blocks.map((b, i) => (
         <motion.div
           key={b[0].id}
+          data-hit={props.find && b.some((s) => hits(s.text, props.find!).length) ? "" : undefined}
           initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ ...SPRING, delay: Math.min(i, 12) * 0.02 }}
@@ -494,7 +538,9 @@ function Transcript(props: { meetingId: string; segments: Segment[] }) {
                 <span className="font-mono text-xs text-muted-foreground tabular-nums">{formatClock(b[0].start_ms)}</span>
               )}
             </div>
-            <p className="text-sm leading-relaxed text-foreground/90">{b.map((s) => s.text).join(" ")}</p>
+            <p className="text-sm leading-relaxed text-foreground/90">
+              <Marked text={b.map((s) => s.text).join(" ")} find={props.find} />
+            </p>
           </div>
         </motion.div>
       ))}
