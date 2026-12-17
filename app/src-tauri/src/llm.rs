@@ -196,13 +196,15 @@ pub async fn run_claude_cli(prompt: &str) -> Result<String> {
     use tokio::io::AsyncWriteExt;
     let mut last_err = None;
     for exe in ["claude", "claude.cmd"] {
-        let child = tokio::process::Command::new(exe)
-            .args(["-p", "--output-format", "json"])
+        let mut cmd = tokio::process::Command::new(exe);
+        cmd.args(["-p", "--output-format", "json"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn();
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no empty console window
+        let child = cmd.spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
