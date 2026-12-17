@@ -8,18 +8,24 @@ RUN npm run build
 
 FROM rust:1-bookworm AS server
 RUN apt-get update && apt-get install -y --no-install-recommends cmake clang libclang-dev && rm -rf /var/lib/apt/lists/*
+ARG SHERPA=sherpa-onnx-v1.12.9-linux-x64-shared
+RUN curl -sSL https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.9/$SHERPA.tar.bz2 | tar xj -C /opt
 WORKDIR /src
 COPY app/src-tauri/src app/src-tauri/src
 COPY app/src-tauri/migrations app/src-tauri/migrations
 COPY server/Cargo.toml server/Cargo.lock server/
 COPY server/src server/src
+# Cache mounts keep downloaded crates and compiled deps between builds: only changed code recompiles.
 # sherpa-rs-sys copies its prebuilt libraries into target/ and fails doing so in Docker;
-# it skips files already there, so put them there first.
-ARG SHERPA=sherpa-onnx-v1.12.9-linux-x64-shared
-RUN mkdir -p server/target/release/deps \
- && curl -sSL https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.9/$SHERPA.tar.bz2 | tar xj -C /tmp \
- && cp /tmp/$SHERPA/lib/*.so server/target/release/ && cp /tmp/$SHERPA/lib/*.so server/target/release/deps/
-RUN cd server && cargo build --release --features voice \
+# it skips files already there, so put them there first (inside the mount, or the mount hides them).
+# Its build script also links from ~/.cache/sherpa-rs, so that must outlive the build too.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/root/.cache/sherpa-rs \
+    --mount=type=cache,id=katip-target-v2,target=/src/server/target \
+    mkdir -p server/target/release/deps \
+ && cp -n /opt/$SHERPA/lib/*.so server/target/release/ && cp -n /opt/$SHERPA/lib/*.so server/target/release/deps/ \
+ && cd server && touch src/main.rs `# a cached COPY layer can carry older mtimes than target/: force the rebuild` \
+ && cargo build --release --features voice \
  && mkdir /out && cp target/release/katip-server /out/ \
  && find target/release -maxdepth 1 -name "*.so*" -exec cp {} /out/ \;
 
