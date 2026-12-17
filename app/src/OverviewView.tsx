@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState, FadeIn, PageTitle, SPRING, StatusBadge } from "@/components/app-ui";
 import type { View } from "./App";
 import { daysUntil, DueDate } from "./DueDate";
+import { WEEK_QUESTION } from "./ChatPanel";
 
 const WEEK = 7 * 24 * 3600 * 1000;
 
@@ -28,6 +29,7 @@ export function OverviewView(props: {
   meetings: MeetingRow[];
   setup: SetupStatus | null;
   onOpenMeeting: (id: string) => void;
+  onAsk: (question: string) => void;
   onNavigate: (kind: View["kind"]) => void;
 }) {
   const [tasks, setTasks] = useState<TaskWithMeeting[]>([]);
@@ -76,6 +78,11 @@ export function OverviewView(props: {
               <CardContent className="flex flex-col gap-1">
                 <p className="text-2xl font-semibold tabular-nums">{s.value}</p>
                 <span className="text-xs text-muted-foreground">{s.foot}</span>
+                {i === 0 && thisWeek.length > 0 && (
+                  <button className="mt-1 flex w-fit items-center gap-1 text-xs font-medium hover:underline" onClick={() => props.onAsk(WEEK_QUESTION)}>
+                    Haftayı özetle <ArrowRightIcon className="size-3" />
+                  </button>
+                )}
               </CardContent>
             </Card>
           </FadeIn>

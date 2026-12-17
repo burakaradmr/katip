@@ -341,6 +341,7 @@ export default function App() {
                   setup={setup}
                   onOpenMeeting={(id) => setView({ kind: "meeting", id })}
                   onNavigate={(kind) => setView({ kind } as View)}
+                  onAsk={(draft) => setView({ kind: "chat", draft })}
                 />
               )}
               {view.kind === "meeting" && (
