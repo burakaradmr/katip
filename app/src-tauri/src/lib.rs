@@ -206,6 +206,11 @@ fn list_people(state: State<AppState>) -> CmdResult<Vec<String>> {
 }
 
 #[tauri::command]
+fn search_snippets(state: State<AppState>, query: String) -> CmdResult<std::collections::HashMap<String, String>> {
+    db::search_snippets(&state.db.lock().unwrap(), &query).map_err(anyerr)
+}
+
+#[tauri::command]
 fn people_overview(state: State<AppState>) -> CmdResult<Vec<db::PersonRow>> {
     db::people_overview(&state.db.lock().unwrap()).map_err(anyerr)
 }
@@ -561,6 +566,7 @@ pub fn run() {
             name_speaker,
             list_people,
             people_overview,
+            search_snippets,
             person_meetings,
             rename_person,
             update_meeting,

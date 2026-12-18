@@ -125,6 +125,8 @@ export const api = {
   nameSpeaker: (speakerId: string, name: string) => invoke<void>("name_speaker", { speakerId, name }),
   listPeople: () => invoke<string[]>("list_people"),
   peopleOverview: () => invoke<PersonRow[]>("people_overview"),
+  /** Meeting id → the matching bit of its transcript, for a search. */
+  searchSnippets: (query: string) => invoke<Record<string, string>>("search_snippets", { query }),
   personMeetings: (name: string) => invoke<MeetingRow[]>("person_meetings", { name }),
   /** Returns the kept person's name as stored (a merge keeps the existing one). */
   renamePerson: (from: string, to: string) => invoke<string>("rename_person", { from, to }),

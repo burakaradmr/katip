@@ -89,6 +89,7 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
         }
         "list_people" => ok(db::people(&conn)?),
         "people_overview" => ok(db::people_overview(&conn)?),
+        "search_snippets" => ok(db::search_snippets(&conn, &arg::<String>(a, "query")?)?),
         "rename_person" => {
             let mut conn = conn;
             let (kept, name) = db::rename_person(&mut conn, &arg::<String>(a, "from")?, &arg::<String>(a, "to")?)?;

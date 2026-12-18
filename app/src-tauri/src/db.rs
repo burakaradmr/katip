@@ -251,6 +251,25 @@ pub fn list_meetings(
 }
 
 /// User text -> safe FTS5 query: every word quoted, prefix match, all words required.
+/// For a search: per meeting, the best matching bit of its transcript (a few words around the hit).
+pub fn search_snippets(conn: &Connection, query: &str) -> Result<std::collections::HashMap<String, String>> {
+    let q = query.trim();
+    let mut out = std::collections::HashMap::new();
+    if q.is_empty() {
+        return Ok(out);
+    }
+    let mut st = conn.prepare(
+        "SELECT s.meeting_id, snippet(segments_fts, 0, '', '', '…', 12) FROM segments_fts
+         JOIN segments s ON s.id = segments_fts.rowid WHERE segments_fts MATCH ?1 ORDER BY rank LIMIT 2000",
+    )?;
+    let rows = st.query_map([fts_query(q)], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (id, snip) = row?;
+        out.entry(id).or_insert(snip);
+    }
+    Ok(out)
+}
+
 pub fn fts_query(q: &str) -> String {
     q.split_whitespace()
         .map(|w| format!("\"{}\"*", w.replace('"', "")))
@@ -1673,6 +1692,18 @@ mod tests {
         assert_eq!(n.transcript.len(), 2);
         set_brain_source(&c, "m1", "notes/toplantilar/a.md").unwrap();
         assert_eq!(get_meeting(&c, "m1").unwrap().unwrap().brain_source.as_deref(), Some("notes/toplantilar/a.md"));
+    }
+
+    #[test]
+    fn snippets_show_where_a_search_hit() {
+        let mut c = Connection::open_in_memory().unwrap();
+        init(&c).unwrap();
+        create_meeting(&c, "m1", "online", "x.wav").unwrap();
+        replace_transcript(&mut c, "m1", "mock", None, &[seg(0, 0, 0, 1000, "Bütçe rakamlarını cuma günü gönderiyoruz, tamam mı?")]).unwrap();
+        let s = search_snippets(&c, "rakam").unwrap();
+        assert!(s["m1"].contains("rakamlarını"), "{s:?}");
+        assert!(search_snippets(&c, "yok-böyle-bir-şey").unwrap().is_empty());
+        assert!(search_snippets(&c, "  ").unwrap().is_empty());
     }
 
     #[test]

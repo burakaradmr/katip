@@ -43,7 +43,7 @@ import {
 } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SPRING, StatusDot, Toast } from "@/components/app-ui";
-import { MeetingView } from "./MeetingView";
+import { Marked, MeetingView } from "./MeetingView";
 import { SettingsView } from "./SettingsView";
 import { ChatPanel } from "./ChatPanel";
 import { TasksView } from "./TasksView";
@@ -72,6 +72,7 @@ const NAV: { kind: View["kind"]; title: string; icon: ReactNode }[] = [
 
 export default function App() {
   const [meetings, setMeetings] = useState<MeetingRow[]>([]);
+  const [snippets, setSnippets] = useState<Record<string, string>>({});
   const [query, setQuery] = useState("");
   const [tags, setTags] = useState<Tag[]>([]);
   const [tagFilter, setTagFilter] = useState<string | null>(null);
@@ -87,6 +88,9 @@ export default function App() {
     // Typing fast: a slower answer for an older query must not replace the newer list.
     const n = ++seq.current;
     api.listMeetings(query, tagFilter).then((m) => n === seq.current && setMeetings(m)).catch((e) => setError(String(e)));
+    // Where each hit is in the transcript, shown under the result.
+    if (query.trim()) api.searchSnippets(query).then((s) => n === seq.current && setSnippets(s), () => {});
+    else setSnippets({});
     api.listTags().then(setTags);
     api.allTasks(false).then((t) => setOpenTasks(t.length));
   }, [query, tagFilter]);
@@ -266,6 +270,11 @@ export default function App() {
                           {formatDate(m.started_at)}
                           {m.ended_at && ` · ${formatClock(m.ended_at - m.started_at)}`}
                         </span>
+                        {query.trim() && snippets[m.id] && (
+                          <span className="line-clamp-2 text-xs text-muted-foreground">
+                            <Marked text={snippets[m.id]} find={query.trim().split(/\s+/)[0]} />
+                          </span>
+                        )}
                       </div>
                     </SidebarMenuButton>
                   </motion.li>

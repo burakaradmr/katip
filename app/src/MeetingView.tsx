@@ -365,7 +365,7 @@ function Summary(props: { m: MeetingDetail; onSave: (v: string) => void }) {
 /** The transcript with the recording above it: a line's time plays from there, and the
  * line being heard is highlighted. Without a recording (or one that will not load) it is
  * just the text. */
-function Marked({ text, find }: { text: string; find?: string }) {
+export function Marked({ text, find }: { text: string; find?: string }) {
   const h = find ? hits(text, find) : [];
   if (!h.length) return <>{text}</>;
   const out: React.ReactNode[] = [];
