@@ -478,14 +478,22 @@ function Transcript(props: {
     if (audio.current) audio.current.currentTime = ms / 1000;
     play();
   };
-  // Space plays and pauses, unless typing or on a button (where Space clicks it).
+  // Space plays and pauses, unless typing or on a button (where Space clicks it). ← and →
+  // go 5 s back and forward from the page or the transcript; elsewhere (tabs, menus) arrows
+  // keep their own meaning.
   useEffect(() => {
     if (!player) return;
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
-      if (e.key !== " " || t.closest("input, textarea, select, button, [contenteditable=true]")) return;
-      e.preventDefault();
-      audio.current?.paused ? play() : audio.current?.pause();
+      const a = audio.current;
+      if (!a || e.altKey || e.ctrlKey || e.metaKey || t.closest("input, textarea, select, [contenteditable=true]")) return;
+      if (e.key === " " && !t.closest("button")) {
+        e.preventDefault();
+        a.paused ? play() : a.pause();
+      } else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && (t === document.body || t.closest("[data-transcript]"))) {
+        e.preventDefault();
+        a.currentTime = Math.max(0, a.currentTime + (e.key === "ArrowLeft" ? -5 : 5));
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -543,7 +551,7 @@ function Transcript(props: {
   seekRef.current = seek;
   const onSeek = useCallback((ms: number) => seekRef.current(ms), []);
   return (
-    <div className="flex flex-col gap-1">
+    <div data-transcript className="flex flex-col gap-1">
       {player && (
         <div className="sticky top-0 z-10 mb-2 flex items-center gap-2 rounded-xl border bg-background/95 px-2 py-1.5 backdrop-blur">
           <audio
@@ -568,7 +576,7 @@ function Transcript(props: {
           <Button
             size="icon-sm"
             variant="ghost"
-            title="Boşluk tuşu"
+            title="Boşluk: çal / duraklat · ← →: 5 sn"
             aria-label={playing ? "Duraklat" : "Kaydı dinle"}
             onClick={() => (playing ? audio.current?.pause() : play())}
           >
