@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowRightIcon, CheckIcon, CircleIcon, MicIcon } from "lucide-react";
 import { api, formatClock, formatDate, MeetingRow, SetupStatus, TaskWithMeeting } from "@/api";
+import { isTauri } from "@/bridge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
@@ -68,9 +69,11 @@ export function OverviewView(props: {
       title: "Claude bağlantısı",
       hint: "Özet, görev ve sohbet için",
     },
-    { done: !!vaultSet, title: "Obsidian kasası", hint: "Toplantıları beyne eklemek için" },
+    // Optional, and only on the desktop (the vault is a folder on this computer).
+    ...(isTauri ? [{ done: !!vaultSet, title: "Obsidian kasası", hint: "İsteğe bağlı: toplantıları beyne eklemek için", optional: true }] : []),
   ];
   const setupDone = setupSteps.every((s) => s.done);
+  const ready = setupSteps.every((s) => s.done || ("optional" in s && s.optional));
 
   return (
     <>
@@ -142,7 +145,7 @@ export function OverviewView(props: {
           <Card className="shadow-none dark:ring-0">
             <CardHeader>
               <CardTitle>Kurulum</CardTitle>
-              <CardDescription>{setupDone ? "Her şey bağlı." : "Eksikler tamamlanana kadar demo modundasın."}</CardDescription>
+              <CardDescription>{setupDone ? "Her şey bağlı." : ready ? "Kayıt, özet ve sohbet hazır." : "Eksikler tamamlanana kadar demo modundasın."}</CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-2.5">
               {setupSteps.map((s) => (
