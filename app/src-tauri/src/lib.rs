@@ -210,6 +210,11 @@ fn meeting_audio_path(state: State<AppState>, id: String) -> CmdResult<Option<St
 }
 
 #[tauri::command]
+fn set_segment_speaker(state: State<AppState>, segment_id: i64, speaker_id: Option<String>) -> CmdResult<String> {
+    db::set_segment_speaker(&mut state.db.lock().unwrap(), segment_id, speaker_id.as_deref()).map_err(anyerr)
+}
+
+#[tauri::command]
 fn name_speaker(state: State<AppState>, speaker_id: String, name: String) -> CmdResult<()> {
     db::name_speaker(&state.db.lock().unwrap(), &speaker_id, &name).map_err(anyerr)
 }
@@ -666,6 +671,7 @@ pub fn run() {
             get_chat,
             import_audio,
             import_audio_path,
+            set_segment_speaker,
             delete_meeting,
         ])
         .run(tauri::generate_context!())

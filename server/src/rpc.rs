@@ -71,6 +71,10 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
             ok(json!({ "exported_at": db::now_ms(), "meetings": meetings }))
         }
         "get_transcript" => ok(db::transcript(&conn, &arg::<String>(a, "id")?)?),
+        "set_segment_speaker" => {
+            let mut conn = conn;
+            ok(db::set_segment_speaker(&mut conn, arg(a, "segmentId")?, arg::<Option<String>>(a, "speakerId")?.as_deref())?)
+        }
         "get_speaker_clip" => {
             let (path, ch, s, e) = db::clip_info(&conn, &arg::<String>(a, "speakerId")?)?;
             let bytes = wav::extract_clip(path.as_ref(), ch as u16, s as u64, e as u64).map_err(anyhow::Error::from)?;

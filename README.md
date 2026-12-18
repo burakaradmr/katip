@@ -40,6 +40,7 @@ Bunlara ek olarak:
 - **Ses dosyası yükle:** Telefonun ses kaydı, Zoom kaydı ya da başka bir kayıt (m4a, mp3, wav, flac, ogg; hesapla kullanırken opus ve webm de) yüklenir, kendi kaydın gibi işlenir. Dosyayı pencereye sürükleyip bırakmak da yeter.
 - **Dinle:** Transkriptte bir satırın saatine tıkla, kayıt oradan çalsın (1×, 1,5×, 2×). Sohbetin cevaplarındaki kaynaklar da tıklanır: toplantı o anda açılır.
 - **Bölümler:** Uzun bir toplantı konularına ayrılır (00:00 Bütçe, 12:04 Fuar…); bir bölüme tıklayınca transkript ve kayıt oradan açılır.
+- **Konuşmacıyı düzelt:** Yanlış kişiye yazılmış bir cümleyi doğru kişiye taşı; ayrılmamış biri için yeni konuşmacı aç.
 - **Kim ne kadar konuştu:** Konuşmacı başına konuşma payı. Toplantıda adıyla hitap edilen kişi için ad önerisi.
 - **Son tarihler ve hatırlatma:** "Cuma", "haftaya salı" gibi söylenen tarihler göreve yazılır; günü gelen ve geciken görevler için masaüstü bildirimi.
 - **Dışa aktar, paylaş:** Toplantıyı Markdown olarak al; hesapla kullanırken özet ve görevler için salt okunur bağlantı paylaş (transkript ve ses paylaşılmaz, bağlantı her an kapatılabilir).

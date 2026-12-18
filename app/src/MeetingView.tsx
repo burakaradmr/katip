@@ -14,6 +14,7 @@ import {
   RefreshCwIcon,
   ReplaceIcon,
   Trash2Icon,
+  UsersIcon,
   Link2Icon,
   Link2OffIcon,
   XIcon,
@@ -240,7 +241,15 @@ export function MeetingView(props: {
           )}
           {tab === "transcript" &&
             (segments.length ? (
-              <Transcript meetingId={id} segments={segments} find={props.find} jump={jump} chapters={m.chapters} />
+              <Transcript
+                meetingId={id}
+                segments={segments}
+                find={props.find}
+                jump={jump}
+                chapters={m.chapters}
+                speakers={m.speakers}
+                onMove={(segmentId, speakerId) => run(() => api.setSegmentSpeaker(segmentId, speakerId))}
+              />
             ) : (
               <EmptyState icon={<ChatsCircle />} title="Transkript henüz yok">
                 {props.isRecording ? "Kayıt bitince hazırlanır." : "İşleme bitince burada görünür."}
@@ -426,7 +435,11 @@ function Transcript(props: {
   find?: string;
   jump?: { at: number } | null;
   chapters: MeetingDetail["chapters"];
+  speakers: Speaker[];
+  /** A line was someone else's (`speakerId` null: a speaker the diarization missed). */
+  onMove: (segmentId: number, speakerId: string | null) => Promise<void>;
 }) {
+  const [fixing, setFixing] = useState(false);
   const audio = useRef<HTMLAudioElement>(null);
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -609,7 +622,39 @@ function Transcript(props: {
           </button>
         </div>
       )}
-      {blocks.map((b, i) => (
+      <div className="flex justify-end">
+        <Button size="sm" variant={fixing ? "default" : "ghost"} className={fixing ? "" : "text-muted-foreground"} onClick={() => setFixing((f) => !f)}>
+          {fixing ? <CheckIcon /> : <UsersIcon />} {fixing ? "Bitti" : "Konuşmacıları düzelt"}
+        </Button>
+      </div>
+      {fixing && (
+        <div className="flex flex-col">
+          <p className="px-2 pb-2 text-xs text-muted-foreground">
+            Yanlış kişiye yazılmış cümlenin konuşmacısını değiştir. Ayrılmamış biri için "Yeni konuşmacı" seç, sonra adını ver. Bitince özet ve
+            görevler için "Notları yeniden yaz".
+          </p>
+          {props.segments.map((s) => (
+            <div key={s.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 border-b border-border/40 px-2 py-1.5 text-sm">
+              <span className="w-12 shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{formatClock(s.start_ms)}</span>
+              <select
+                aria-label={`${formatClock(s.start_ms)} satırını kim söyledi`}
+                className={cn(SELECT, "h-7 w-40 shrink-0 text-xs")}
+                value={s.speaker_id ?? ""}
+                onChange={(e) => props.onMove(s.id, e.target.value === "new" ? null : e.target.value)}
+              >
+                {props.speakers.map((sp) => (
+                  <option key={sp.id} value={sp.id}>
+                    {sp.name}
+                  </option>
+                ))}
+                <option value="new">+ Yeni konuşmacı</option>
+              </select>
+              <span className="min-w-0 flex-1">{s.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {!fixing && blocks.map((b, i) => (
         <Block
           key={b[0].id}
           b={b}

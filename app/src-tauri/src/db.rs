@@ -536,6 +536,52 @@ pub fn auto_match_speakers(conn: &Connection, meeting_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// A transcript line was someone else: moves it to `speaker_id`, or with None to a new speaker
+/// of the same channel (one the diarization missed). A speaker left with no lines goes.
+/// Returns the speaker the line now belongs to.
+pub fn set_segment_speaker(conn: &mut Connection, segment_id: i64, speaker_id: Option<&str>) -> Result<String> {
+    let tx = conn.transaction()?;
+    let (meeting, channel, start, end): (String, i64, i64, i64) = tx
+        .query_row(
+            "SELECT g.meeting_id, coalesce(s.channel, 0), g.start_ms, g.end_ms FROM segments g LEFT JOIN speakers s ON s.id = g.speaker_id WHERE g.id = ?1",
+            [segment_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?
+        .context("satır yok")?;
+    let target = match speaker_id {
+        Some(s) => {
+            // Only a speaker of the same meeting.
+            tx.query_row("SELECT id FROM speakers WHERE id = ?1 AND meeting_id = ?2", params![s, meeting], |r| r.get::<_, String>(0))
+                .optional()?
+                .context("bu toplantıda böyle bir konuşmacı yok")?
+        }
+        None => {
+            let id = new_id();
+            let label: i64 = tx.query_row(
+                "SELECT coalesce(max(label), -1) + 1 FROM speakers WHERE meeting_id = ?1 AND channel = ?2",
+                params![meeting, channel],
+                |r| r.get(0),
+            )?;
+            // The line itself is the sample played when naming the new voice.
+            tx.execute(
+                "INSERT INTO speakers (id, meeting_id, channel, label, clip_start_ms, clip_end_ms, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                params![id, meeting, channel, label, start, end, now_ms()],
+            )?;
+            id
+        }
+    };
+    tx.execute("UPDATE segments SET speaker_id = ?2 WHERE id = ?1", params![segment_id, target])?;
+    tx.execute(
+        "DELETE FROM speakers WHERE meeting_id = ?1
+           AND id NOT IN (SELECT speaker_id FROM segments WHERE meeting_id = ?1 AND speaker_id IS NOT NULL)",
+        [&meeting],
+    )?;
+    tx.commit()?;
+    Ok(target)
+}
+
 pub fn name_speaker(conn: &Connection, speaker_id: &str, name: &str) -> Result<()> {
     let name = name.trim();
     anyhow::ensure!(!name.is_empty(), "isim boş olamaz");
@@ -1562,6 +1608,29 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn a_line_moves_to_another_or_a_new_speaker() {
+        let mut c = memory();
+        create_meeting(&c, "m1", "in_person", "x.wav").unwrap();
+        replace_transcript(&mut c, "m1", "mock", None, &[seg(0, 0, 0, 1000, "Merhaba"), seg(0, 0, 1000, 2000, "Selam"), seg(0, 1, 2000, 3000, "Nasılsın")]).unwrap();
+        let t = transcript(&c, "m1").unwrap();
+        let (first, second) = (t[1].speaker_id.clone().unwrap(), t[2].speaker_id.clone().unwrap());
+        // "Selam" was someone new: a third speaker, with that line as its sample.
+        let new = set_segment_speaker(&mut c, t[1].id, None).unwrap();
+        let sp = speakers(&c, "m1").unwrap();
+        assert_eq!(sp.len(), 3);
+        let n = sp.iter().find(|s| s.id == new).unwrap();
+        assert_eq!((n.label, n.clip_start_ms, n.clip_end_ms), (2, Some(1000), Some(2000)));
+        // "Nasılsın" was the first speaker: the second has no lines left and goes.
+        assert_eq!(set_segment_speaker(&mut c, t[2].id, Some(&first)).unwrap(), first);
+        assert!(!speakers(&c, "m1").unwrap().iter().any(|s| s.id == second));
+        // Another meeting's speaker is refused.
+        create_meeting(&c, "m2", "in_person", "y.wav").unwrap();
+        replace_transcript(&mut c, "m2", "mock", None, &[seg(0, 0, 0, 1000, "Başka")]).unwrap();
+        let other = transcript(&c, "m2").unwrap()[0].speaker_id.clone().unwrap();
+        assert!(set_segment_speaker(&mut c, t[0].id, Some(&other)).is_err());
     }
 
     #[test]

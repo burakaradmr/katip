@@ -128,6 +128,8 @@ export const api = {
   getTranscript: (id: string) => invoke<Segment[]>("get_transcript", { id }),
   getSpeakerClip: (speakerId: string) => invoke<ArrayBuffer>("get_speaker_clip", { speakerId }),
   nameSpeaker: (speakerId: string, name: string) => invoke<void>("name_speaker", { speakerId, name }),
+  /** A line said by someone else; `speakerId` null: a new speaker. Returns the line's speaker. */
+  setSegmentSpeaker: (segmentId: number, speakerId: string | null) => invoke<string>("set_segment_speaker", { segmentId, speakerId }),
   listPeople: () => invoke<string[]>("list_people"),
   peopleOverview: () => invoke<PersonRow[]>("people_overview"),
   /** Meeting id → the matching bit of its transcript, for a search. */
