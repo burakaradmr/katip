@@ -85,7 +85,12 @@ export default function App() {
   const [recording, setRecording] = useState<{ meeting_id: string; elapsed_ms: number; upload_pending?: boolean } | null>(null);
   const [setup, setSetup] = useState<SetupStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A deleted meeting goes for good only after a few seconds, so "Geri al" can bring it back.
+  // Closing the app in between keeps it: the safe side.
+  const [deleting, setDeleting] = useState<{ id: string; title: string } | null>(null);
+  const deleteTimer = useRef<{ id: string; timer: number } | null>(null);
   const isMobile = useIsMobile();
+  const shown = deleting ? meetings.filter((m) => m.id !== deleting.id) : meetings;
 
   const seq = useRef(0);
   const refresh = useCallback(() => {
@@ -126,6 +131,35 @@ export default function App() {
     ];
     return () => un.forEach((p) => p.then((f) => f()));
   }, []);
+
+  function finishDelete(id: string) {
+    deleteTimer.current = null;
+    setDeleting((d) => (d?.id === id ? null : d));
+    api
+      .deleteMeeting(id)
+      .catch((e) => setError(`Silinemedi: ${e}`))
+      .finally(refresh);
+  }
+
+  function removeMeeting(id: string) {
+    // One at a time: an earlier one still waiting goes now.
+    if (deleteTimer.current) {
+      clearTimeout(deleteTimer.current.timer);
+      finishDelete(deleteTimer.current.id);
+    }
+    deleteTimer.current = { id, timer: window.setTimeout(() => finishDelete(id), 8000) };
+    setDeleting({ id, title: meetings.find((m) => m.id === id)?.title ?? "Toplantı" });
+    setView({ kind: "overview" });
+  }
+
+  function undoDelete() {
+    if (!deleteTimer.current) return;
+    clearTimeout(deleteTimer.current.timer);
+    const id = deleteTimer.current.id;
+    deleteTimer.current = null;
+    setDeleting(null);
+    setView({ kind: "meeting", id });
+  }
 
   async function start(source: "online" | "in_person") {
     setError(null);
@@ -259,7 +293,7 @@ export default function App() {
             )}
             <SidebarMenu className="mt-2 min-h-0 overflow-y-auto">
               <AnimatePresence initial={false}>
-                {meetings.map((m) => (
+                {shown.map((m) => (
                   <motion.li
                     key={m.id}
                     layout
@@ -292,7 +326,7 @@ export default function App() {
                   </motion.li>
                 ))}
               </AnimatePresence>
-              {meetings.length === 0 && (
+              {shown.length === 0 && (
                 <p className="px-2 py-3 text-xs text-muted-foreground">{query || tagFilter ? "Sonuç yok." : "Henüz toplantı yok."}</p>
               )}
             </SidebarMenu>
@@ -359,7 +393,7 @@ export default function App() {
             >
               {view.kind === "overview" && (
                 <OverviewView
-                  meetings={meetings}
+                  meetings={shown}
                   setup={setup}
                   onOpenMeeting={(id) => setView({ kind: "meeting", id })}
                   onNavigate={(kind) => setView({ kind } as View)}
@@ -372,10 +406,7 @@ export default function App() {
                   find={view.find}
                   at={view.at}
                   isRecording={recording?.meeting_id === view.id}
-                  onDeleted={() => {
-                    setView({ kind: "overview" });
-                    refresh();
-                  }}
+                  onDelete={removeMeeting}
                   onChanged={refresh}
                 />
               )}
@@ -416,6 +447,26 @@ export default function App() {
         </div>
       )}
       <Toast message={error} onClose={() => setError(null)} />
+      <AnimatePresence>
+        {deleting && (
+          <motion.div
+            key={deleting.id}
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 12 }}
+            transition={SPRING}
+            role="status"
+            className="fixed bottom-24 left-1/2 z-50 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-3 rounded-xl border bg-popover py-2 pr-2 pl-4 text-sm text-popover-foreground shadow-lg md:bottom-6"
+          >
+            <span className="truncate">
+              <span className="font-medium">{deleting.title}</span> silindi
+            </span>
+            <Button size="sm" variant="outline" onClick={undoDelete}>
+              Geri al
+            </Button>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </SidebarProvider>
   );
 }

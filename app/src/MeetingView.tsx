@@ -46,7 +46,8 @@ export function MeetingView(props: {
   /** Open the transcript at this time (ms), e.g. from a chat citation. */
   at?: number;
   isRecording: boolean;
-  onDeleted: () => void;
+  /** "Sil" confirmed: the app removes it, with a moment to take it back. */
+  onDelete: (id: string) => void;
   onChanged: () => void;
 }) {
   const { id } = props;
@@ -154,7 +155,7 @@ export function MeetingView(props: {
               <RefreshCwIcon /> Notları yeniden yaz
             </Button>
           )}
-          {!props.isRecording && <DeleteButton onConfirm={() => api.deleteMeeting(id).then(props.onDeleted)} />}
+          {!props.isRecording && <DeleteButton onConfirm={() => props.onDelete(id)} />}
         </div>
         {confirm && (
           <div role="alertdialog" aria-label="Notlar yeniden yazılsın mı?" className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm">
