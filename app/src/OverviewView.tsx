@@ -34,18 +34,21 @@ export function OverviewView(props: {
 }) {
   const [tasks, setTasks] = useState<TaskWithMeeting[]>([]);
   const [vaultSet, setVaultSet] = useState<boolean | null>(null);
+  // The whole library, not the sidebar's search or tag filter: these are totals.
+  const [meetings, setMeetings] = useState<MeetingRow[]>(props.meetings);
   const loadTasks = () => api.allTasks(false).then(setTasks);
   useEffect(() => {
+    api.listMeetings().then(setMeetings, () => {});
     loadTasks();
     api.getSettings().then((s) => setVaultSet(!!s.brain_vault));
   }, [props.meetings]);
 
   const now = Date.now();
   const inRange = (m: MeetingRow, from: number, to: number) => m.started_at >= from && m.started_at < to;
-  const thisWeek = props.meetings.filter((m) => inRange(m, now - WEEK, now + 1));
-  const lastWeek = props.meetings.filter((m) => inRange(m, now - 2 * WEEK, now - WEEK));
+  const thisWeek = meetings.filter((m) => inRange(m, now - WEEK, now + 1));
+  const lastWeek = meetings.filter((m) => inRange(m, now - 2 * WEEK, now - WEEK));
   const dur = (list: MeetingRow[]) => list.reduce((s, m) => s + (m.ended_at ? m.ended_at - m.started_at : 0), 0);
-  const pending = props.meetings.filter((m) => m.status !== "ready").length;
+  const pending = meetings.filter((m) => m.status !== "ready").length;
 
   const stats = [
     { label: "Bu hafta toplantı", value: String(thisWeek.length), foot: `geçen hafta ${lastWeek.length}` },
@@ -92,10 +95,10 @@ export function OverviewView(props: {
           <Card className="h-full gap-0 shadow-none dark:ring-0">
             <CardHeader className="border-b">
               <CardTitle>Son toplantılar</CardTitle>
-              <CardDescription>En yeni {Math.min(6, props.meetings.length)} kayıt</CardDescription>
+              <CardDescription>En yeni {Math.min(6, meetings.length)} kayıt</CardDescription>
             </CardHeader>
             <CardContent className="p-0">
-              {props.meetings.length === 0 ? (
+              {meetings.length === 0 ? (
                 <div className="p-4">
                   <EmptyState icon={<MicIcon />} title="Henüz toplantı yok">
                     Soldaki <b>Kaydı başlat</b> ile ilk toplantını kaydet.
@@ -112,7 +115,7 @@ export function OverviewView(props: {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {props.meetings.slice(0, 6).map((m) => (
+                    {meetings.slice(0, 6).map((m) => (
                       <TableRow key={m.id} className="h-12 cursor-pointer" onClick={() => props.onOpenMeeting(m.id)}>
                         <TableCell className="max-w-[150px] truncate pl-6 font-medium sm:max-w-[260px]">{m.title}</TableCell>
                         <TableCell className="hidden text-muted-foreground sm:table-cell">{formatDate(m.started_at)}</TableCell>
