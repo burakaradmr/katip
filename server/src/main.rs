@@ -332,16 +332,17 @@ async fn upload(
 
     save_body(body, &raw).await?;
 
-    // The app's own WAVs pass as they are; any other WAV (another recorder's, 24-bit, extra
-    // header chunks) is rewritten like the rest, or its length and speaker clips come out wrong.
-    if ext == "wav" && plain_wav(&raw) {
+    // The desktop's own recording (sent with its id) passes as it is: two channels, you and
+    // the others. Anything else is rewritten: another WAV's odd header would break its length
+    // and speaker clips, and a stereo file's two channels would each be transcribed, twice over.
+    if ext == "wav" && existing.is_some() && plain_wav(&raw) {
         tokio::fs::rename(&raw, &tmp).await.map_err(anyhow::Error::from)?;
     } else {
         // 16 kHz PCM with a plain 44-byte header, which wav::extract_clip expects.
         let out = tokio::process::Command::new("ffmpeg")
             .args(["-nostdin", "-y", "-protocol_whitelist", "file", "-f", demuxer, "-i"])
             .arg(&raw)
-            .args(["-ar", "16000", "-c:a", "pcm_s16le", "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact"])
+            .args(["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact"])
             .arg(&tmp)
             .output()
             .await;
@@ -372,7 +373,8 @@ async fn upload(
         }
         let param = |k: &str| q.get(k).and_then(|s| s.parse::<i64>().ok());
         // An uploaded file knows when it was saved (`ended_at`), roughly when its recording ended.
-        let ended_at = param("ended_at").filter(|&t| t > duration_ms && t <= db::now_ms());
+        // A client clock a little ahead would put it in the future: capped at now.
+        let ended_at = param("ended_at").map(|t| t.min(db::now_ms())).filter(|&t| t > duration_ms);
         let started_at: i64 = match (param("started_at"), ended_at) {
             (Some(t), _) => t,
             (None, Some(end)) => end - duration_ms,
@@ -728,8 +730,9 @@ mod tests {
         assert_eq!(ex["meetings"].as_array().unwrap().len(), n + 1);
         assert!(ex["meetings"][0]["meeting"].get("audio_path").is_none());
         assert_eq!(call(&app, "POST", "/api/rpc/export_library", Some(&b), json!({})).await.1["meetings"], json!([]));
-        // An uploaded file with no meeting yet: a new one, dated back from when the file was saved.
-        let req = axum::http::Request::post("/api/upload?ext=wav&ended_at=1797600000000").header("authorization", format!("Bearer {a}")).body(Body::from(wav.clone())).unwrap();
+        // A new meeting dated back from when its file was saved. (With an id, so the plain WAV
+        // skips ffmpeg, which the test machine may not have; without one it is always converted.)
+        let req = axum::http::Request::post("/api/upload?id=01a2-file&ext=wav&ended_at=1797600000000").header("authorization", format!("Bearer {a}")).body(Body::from(wav.clone())).unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let body = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();

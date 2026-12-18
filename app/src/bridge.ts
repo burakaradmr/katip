@@ -138,6 +138,8 @@ export async function audioUrl(id: string, freshKey = false): Promise<string | n
 export async function importAudio(file: File, onProgress?: (done: number) => void): Promise<string> {
   const ext = file.name.includes(".") ? file.name.split(".").pop()!.toLowerCase() : "";
   if (isTauri && !remote()) {
+    // The file passes through memory a few times on its way to Rust: past 1 GB, say so plainly.
+    if (file.size > 1 << 30) throw "dosya çok büyük (en fazla 1 GB)";
     return tauriInvoke<string>("import_audio", new Uint8Array(await file.arrayBuffer()), {
       headers: { "x-ext": ext, "x-ended-at": String(file.lastModified) },
     });

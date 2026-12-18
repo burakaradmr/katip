@@ -472,7 +472,6 @@ async fn import_audio(app: AppHandle, request: tauri::ipc::Request<'_>) -> CmdRe
     };
     let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let ext = header("x-ext").to_lowercase();
-    let ended_at = header("x-ended-at").parse::<i64>().ok().filter(|&t| t > 0 && t <= db::now_ms()).unwrap_or_else(db::now_ms);
     let state = app.state::<AppState>();
     let id = db::new_id();
     let dir = state.data_dir.join("recordings");
@@ -483,11 +482,19 @@ async fn import_audio(app: AppHandle, request: tauri::ipc::Request<'_>) -> CmdRe
         .await
         .map_err(err)?
         .map_err(anyerr)?;
-    {
+    // A clock or a file time from nowhere (0, the future) would date it before 1970 or ahead.
+    let now = db::now_ms();
+    let ended_at = header("x-ended-at").parse::<i64>().ok().map(|t| t.min(now)).filter(|&t| t > ms).unwrap_or(now);
+    let saved = {
         let conn = state.db.lock().unwrap();
-        db::create_meeting(&conn, &id, "in_person", &path.to_string_lossy()).map_err(anyerr)?;
-        db::finish_recording(&conn, &id).map_err(anyerr)?;
-        db::set_times(&conn, &id, ended_at - ms, ended_at).map_err(anyerr)?;
+        db::create_meeting(&conn, &id, "in_person", &path.to_string_lossy())
+            .and_then(|_| db::finish_recording(&conn, &id))
+            .and_then(|_| db::set_times(&conn, &id, ended_at - ms, ended_at))
+    };
+    if let Err(e) = saved {
+        let _ = db::delete_meeting(&state.db.lock().unwrap(), &id);
+        let _ = std::fs::remove_file(&path);
+        return Err(anyerr(e));
     }
     state.queue.send(id.clone()).map_err(err)?;
     let _ = app.emit("meeting:status", &id);
