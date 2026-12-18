@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { audioUrl, getAccount, isTauri, listen } from "@/bridge";
 import { AnimatePresence, motion } from "framer-motion";
 import { Article, ChatsCircle, CheckSquare, NotePencil, Sparkle } from "@phosphor-icons/react";
@@ -518,19 +518,30 @@ function Transcript(props: {
   });
 
   // Consecutive lines from the same speaker are shown as one block.
-  const blocks: Segment[][] = [];
-  for (const s of props.segments) {
-    const last = blocks[blocks.length - 1];
-    if (last && last[0].speaker_id === s.speaker_id) last.push(s);
-    else blocks.push([s]);
-  }
+  const blocks = useMemo(() => {
+    const out: Segment[][] = [];
+    for (const s of props.segments) {
+      const last = out[out.length - 1];
+      if (last && last[0].speaker_id === s.speaker_id) last.push(s);
+      else out.push([s]);
+    }
+    return out;
+  }, [props.segments]);
   // Each topic's title goes above the block it starts in (times are whole seconds).
-  const titles = new Map<number, string[]>();
-  for (const c of props.chapters) {
-    let i = 0;
-    while (i + 1 < blocks.length && blocks[i + 1][0].start_ms <= c.start_ms + 999) i++;
-    titles.set(i, [...(titles.get(i) ?? []), c.title]);
-  }
+  const titles = useMemo(() => {
+    const out = new Map<number, string[]>();
+    for (const c of props.chapters) {
+      let i = 0;
+      while (i + 1 < blocks.length && blocks[i + 1][0].start_ms <= c.start_ms + 999) i++;
+      out.set(i, [...(out.get(i) ?? []), c.title]);
+    }
+    return out;
+  }, [blocks, props.chapters]);
+  // The same function every render, so a block re-renders only when its highlight changes:
+  // playback updates the time four times a second, and a long meeting has thousands of blocks.
+  const seekRef = useRef(seek);
+  seekRef.current = seek;
+  const onSeek = useCallback((ms: number) => seekRef.current(ms), []);
   return (
     <div className="flex flex-col gap-1">
       {player && (
@@ -590,58 +601,80 @@ function Transcript(props: {
         </div>
       )}
       {blocks.map((b, i) => (
-        <Fragment key={b[0].id}>
-          {titles.get(i)?.map((t) => (
-            <div key={t} className="mt-4 mb-1 flex items-center gap-3 px-2 text-xs font-semibold text-muted-foreground first:mt-0">
-              {t}
-              <span className="h-px flex-1 bg-border" />
-            </div>
-          ))}
-          <motion.div
-          data-start={b[0].start_ms}
-          data-hit={props.find && b.some((s) => hits(s.text, props.find!).length) ? "" : undefined}
-          initial={{ opacity: 0, y: 4 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ ...SPRING, delay: Math.min(i, 12) * 0.02 }}
-          className={cn(
-            "flex gap-3 rounded-lg px-2 py-2 hover:bg-muted/40",
-            at >= b[0].start_ms && at < b[b.length - 1].end_ms && "bg-muted/60",
-          )}
-        >
-          <span
-            className={cn(
-              "mt-0.5 grid size-7 shrink-0 place-items-center rounded-full text-xs font-semibold",
-              b[0].channel === 0 ? "bg-foreground text-background" : "bg-muted text-foreground",
-            )}
-          >
-            {b[0].speaker_name.slice(0, 1).toLocaleUpperCase("tr")}
-          </span>
-          <div className="flex-1">
-            <div className="flex items-baseline gap-2">
-              <span className="text-sm font-medium">{b[0].speaker_name}</span>
-              {player ? (
-                <button
-                  className="group/t flex items-center gap-1 font-mono text-xs text-muted-foreground tabular-nums hover:text-foreground"
-                  aria-label={`${formatClock(b[0].start_ms)} anından dinle`}
-                  onClick={() => seek(b[0].start_ms)}
-                >
-                  {formatClock(b[0].start_ms)}
-                  <PlayIcon className="size-3 opacity-0 transition-opacity group-hover/t:opacity-100 pointer-coarse:opacity-60" />
-                </button>
-              ) : (
-                <span className="font-mono text-xs text-muted-foreground tabular-nums">{formatClock(b[0].start_ms)}</span>
-              )}
-            </div>
-            <p className="text-sm leading-relaxed text-foreground/90">
-              <Marked text={b.map((s) => s.text).join(" ")} find={props.find} />
-            </p>
-          </div>
-        </motion.div>
-        </Fragment>
+        <Block
+          key={b[0].id}
+          b={b}
+          i={i}
+          titles={titles.get(i)}
+          active={at >= b[0].start_ms && at < b[b.length - 1].end_ms}
+          player={player}
+          find={props.find}
+          onSeek={onSeek}
+        />
       ))}
     </div>
   );
 }
+
+/** One speaker's consecutive lines in the transcript, under any topic titles that start there. */
+const Block = memo(function Block(props: {
+  b: Segment[];
+  i: number;
+  titles?: string[];
+  active: boolean;
+  player: boolean;
+  find?: string;
+  onSeek: (ms: number) => void;
+}) {
+  const { b, i } = props;
+  return (
+    <>
+      {props.titles?.map((t) => (
+        <div key={t} className="mt-4 mb-1 flex items-center gap-3 px-2 text-xs font-semibold text-muted-foreground first:mt-0">
+          {t}
+          <span className="h-px flex-1 bg-border" />
+        </div>
+      ))}
+      <motion.div
+        data-start={b[0].start_ms}
+        data-hit={props.find && b.some((s) => hits(s.text, props.find!).length) ? "" : undefined}
+        initial={{ opacity: 0, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ ...SPRING, delay: Math.min(i, 12) * 0.02 }}
+        className={cn("flex gap-3 rounded-lg px-2 py-2 hover:bg-muted/40", props.active && "bg-muted/60")}
+      >
+        <span
+          className={cn(
+            "mt-0.5 grid size-7 shrink-0 place-items-center rounded-full text-xs font-semibold",
+            b[0].channel === 0 ? "bg-foreground text-background" : "bg-muted text-foreground",
+          )}
+        >
+          {b[0].speaker_name.slice(0, 1).toLocaleUpperCase("tr")}
+        </span>
+        <div className="flex-1">
+          <div className="flex items-baseline gap-2">
+            <span className="text-sm font-medium">{b[0].speaker_name}</span>
+            {props.player ? (
+              <button
+                className="group/t flex items-center gap-1 font-mono text-xs text-muted-foreground tabular-nums hover:text-foreground"
+                aria-label={`${formatClock(b[0].start_ms)} anından dinle`}
+                onClick={() => props.onSeek(b[0].start_ms)}
+              >
+                {formatClock(b[0].start_ms)}
+                <PlayIcon className="size-3 opacity-0 transition-opacity group-hover/t:opacity-100 pointer-coarse:opacity-60" />
+              </button>
+            ) : (
+              <span className="font-mono text-xs text-muted-foreground tabular-nums">{formatClock(b[0].start_ms)}</span>
+            )}
+          </div>
+          <p className="text-sm leading-relaxed text-foreground/90">
+            <Marked text={b.map((s) => s.text).join(" ")} find={props.find} />
+          </p>
+        </div>
+      </motion.div>
+    </>
+  );
+});
 
 function Scratchpad(props: { initial: string; onSave: (v: string) => Promise<void> }) {
   const [v, setV] = useState(props.initial);
