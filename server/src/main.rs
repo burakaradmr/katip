@@ -433,6 +433,9 @@ async fn save_body(body: Body, path: &std::path::Path) -> Result<(), ApiError> {
             anyhow::ensure!(n <= MAX_UPLOAD, "kayıt çok büyük (en fazla 2 GB)");
             tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await?;
         }
+        // tokio finishes a write in the background: without this the last chunk may still be
+        // on its way when ffmpeg, the header check or the length check reads the file.
+        tokio::io::AsyncWriteExt::flush(&mut file).await?;
         Ok(())
     }
     .await;
