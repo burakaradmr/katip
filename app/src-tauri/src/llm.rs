@@ -55,7 +55,8 @@ impl Notes {
     pub fn chapter_list(&self) -> Vec<crate::db::Chapter> {
         let mut out: Vec<crate::db::Chapter> = vec![];
         for c in &self.chapters {
-            let parts: Option<Vec<i64>> = c.start.trim().split(':').map(|p| p.parse().ok()).collect();
+            // The model writes these: small unsigned numbers only, so no overflow and no negatives.
+            let parts: Option<Vec<i64>> = c.start.trim().split(':').map(|p| p.parse::<u16>().ok().map(i64::from)).collect();
             let secs = match parts.as_deref() {
                 Some([m, s]) if *s < 60 => m * 60 + s,
                 Some([h, m, s]) if *m < 60 && *s < 60 => h * 3600 + m * 60 + s,
@@ -411,7 +412,8 @@ mod tests {
             r#"{"title":"t","short_summary":"s","summary_md":"m","tasks":[],"chapters":[
                 {"title":"Giriş","start":"00:00"},{"title":" Bütçe ","start":"12:04"},
                 {"title":"Geri dönüş","start":"11:00"},{"title":"Saat yok","start":"yarım"},
-                {"title":"Uzun","start":"75:30"},{"title":"Saatli","start":"1:20:05"},{"title":"","start":"90:00"}]}"#,
+                {"title":"Uzun","start":"75:30"},{"title":"Saatli","start":"1:20:05"},{"title":"","start":"90:00"},
+                {"title":"Taşma","start":"999999999999999999:00"},{"title":"Eksi","start":"-5:00"}]}"#,
         )
         .unwrap();
         let got: Vec<_> = n.chapter_list().into_iter().map(|c| (c.title, c.start_ms)).collect();

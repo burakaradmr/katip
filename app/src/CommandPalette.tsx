@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "radix-ui";
-import { CalendarRangeIcon, CheckSquareIcon, ContactRoundIcon, LayoutDashboardIcon, LayoutTemplateIcon, MicIcon, SearchIcon, SettingsIcon, SparklesIcon, UsersIcon } from "lucide-react";
+import { CalendarRangeIcon, CheckSquareIcon, ContactRoundIcon, LayoutDashboardIcon, LayoutTemplateIcon, MicIcon, SearchIcon, SettingsIcon, SparklesIcon, UploadIcon, UsersIcon } from "lucide-react";
 import { api, formatDate, MeetingRow } from "@/api";
 import { WEEK_QUESTION } from "./ChatPanel";
 import { cn } from "@/lib/utils";
@@ -17,6 +17,7 @@ export function CommandPalette(props: {
   onOpenMeeting: (id: string, find?: string) => void;
   onAsk: (question: string) => void;
   onStart: (source: "online" | "in_person") => void;
+  onImport: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -61,6 +62,7 @@ export function CommandPalette(props: {
             { key: "rec-online", title: "Kaydı başlat (çevrim içi toplantı)", icon: <MicIcon />, run: go(() => props.onStart("online")) },
             { key: "rec-person", title: "Kaydı başlat (yüz yüze)", icon: <UsersIcon />, run: go(() => props.onStart("in_person")) },
           ]),
+      { key: "import", title: "Ses dosyası yükle", icon: <UploadIcon />, run: go(props.onImport) },
       { key: "overview", title: "Genel bakış", icon: <LayoutDashboardIcon />, run: go(() => props.onNavigate("overview")) },
       { key: "chat", title: "Toplantılarına sor", icon: <SparklesIcon />, run: go(() => props.onNavigate("chat")) },
       { key: "week", title: "Bu haftayı özetle", icon: <CalendarRangeIcon />, run: go(() => props.onAsk(WEEK_QUESTION)) },

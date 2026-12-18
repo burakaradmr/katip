@@ -135,10 +135,13 @@ export default function App() {
   function finishDelete(id: string) {
     deleteTimer.current = null;
     setDeleting((d) => (d?.id === id ? null : d));
+    // Opened again in the meantime (from a task or a chat link): it is going, so leave it.
+    setView((v) => (v.kind === "meeting" && v.id === id ? { kind: "overview" } : v));
     api
       .deleteMeeting(id)
       .catch((e) => setError(`Silinemedi: ${e}`))
-      .finally(refresh);
+      // The latest refresh: this one was made before any search typed in the last seconds.
+      .finally(() => refreshNow.current());
   }
 
   function removeMeeting(id: string) {
@@ -192,6 +195,7 @@ export default function App() {
         onOpenMeeting={(id, find) => setView({ kind: "meeting", id, find })}
         onAsk={(draft) => setView({ kind: "chat", draft })}
         onStart={start}
+        onImport={() => document.getElementById("katip-import")?.click()}
       />
       <Sidebar collapsible="icon" variant="inset">
         <SidebarHeader data-tauri-drag-region className="h-14 justify-center">
@@ -548,6 +552,7 @@ function ImportButton(props: { onImported: (id: string) => void; onError: (e: st
       <TooltipContent>Ses dosyası yükle (telefon kaydı, Zoom kaydı…)</TooltipContent>
       <input
         ref={input}
+        id="katip-import"
         type="file"
         hidden
         accept="audio/*,video/mp4,.m4a,.mp3,.wav,.flac,.ogg,.opus,.aac,.webm,.mp4,.mov"

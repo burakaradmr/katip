@@ -112,7 +112,8 @@ async fn run_inner(cx: &Ctx<'_>, id: &str) -> Result<()> {
         )?;
         let names: Vec<_> = notes.speaker_names.iter().map(|n| (n.label.clone(), n.name.clone())).collect();
         db::suggest_speaker_names(&cx.db.lock().unwrap(), id, &names)?;
-        db::save_chapters(&cx.db.lock().unwrap(), id, &notes.chapter_list())?;
+        let chapters = notes.chapter_list(); // before the lock: nothing the model wrote runs under it
+        db::save_chapters(&cx.db.lock().unwrap(), id, &chapters)?;
         mark(cx, id, "summary")?;
         mark(cx, id, "tasks")?;
     }

@@ -121,7 +121,8 @@ export const api = {
   tagMeeting: (meetingId: string, name: string) => invoke<void>("tag_meeting", { meetingId, name }),
   untagMeeting: (meetingId: string, tagId: string) => invoke<void>("untag_meeting", { meetingId, tagId }),
   deleteTag: (tagId: string) => invoke<void>("delete_tag", { tagId }),
-  getMeeting: (id: string) => invoke<MeetingDetail | null>("get_meeting", { id }),
+  // A server from before chapters sends none: the screens count on the list.
+  getMeeting: (id: string) => invoke<MeetingDetail | null>("get_meeting", { id }).then((d) => d && { ...d, chapters: d.chapters ?? [] }),
   getTranscript: (id: string) => invoke<Segment[]>("get_transcript", { id }),
   getSpeakerClip: (speakerId: string) => invoke<ArrayBuffer>("get_speaker_clip", { speakerId }),
   nameSpeaker: (speakerId: string, name: string) => invoke<void>("name_speaker", { speakerId, name }),

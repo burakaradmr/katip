@@ -47,7 +47,7 @@ fn tools() -> Value {
         { "name": "search_meetings", "description": "List meetings, newest first. With query: full-text search in transcripts, titles and summaries.",
           "inputSchema": { "type": "object", "properties": {
               "query": { "type": "string" }, "limit": { "type": "integer", "default": 20 } } } },
-        { "name": "get_meeting", "description": "A meeting's summary (markdown), notes, speakers, tasks and tags.", "inputSchema": id },
+        { "name": "get_meeting", "description": "A meeting's summary (markdown), notes, speakers, tasks, tags and chapters (its topics with start_ms, for long meetings).", "inputSchema": id },
         { "name": "get_transcript", "description": "A meeting's full transcript, one line per segment: [mm:ss] Speaker: text", "inputSchema": id },
         { "name": "list_tasks", "description": "Tasks from all meetings with their meeting title.",
           "inputSchema": { "type": "object", "properties": { "include_done": { "type": "boolean", "default": false } } } },
