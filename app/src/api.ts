@@ -103,6 +103,8 @@ export const api = {
   listMicrophones: () => invoke<Device[]>("list_microphones"),
   startRecording: (source: "online" | "in_person") => invoke<string>("start_recording", { source }),
   stopRecording: () => invoke<string | null>("stop_recording"),
+  /** Desktop: a file dropped on the window, read by path (signed in, it is then uploaded like a recording). */
+  importAudioPath: (path: string) => invoke<string>("import_audio_path", { path }),
   /** upload_pending: a stopped browser recording whose upload has not gone through yet. */
   recordingState: () => invoke<{ meeting_id: string; elapsed_ms: number; upload_pending?: boolean } | null>("recording_state"),
   discardRecording: () => invoke<void>("discard_recording"),

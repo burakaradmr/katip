@@ -52,6 +52,7 @@ const DEVICE_COMMANDS = new Set([
   "list_vaults",
   "check_vault",
   "add_to_brain",
+  "import_audio_path",
 ]);
 
 export async function api<T>(path: string, init: RequestInit & { server?: string } = {}): Promise<T> {
@@ -80,8 +81,8 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
   const target = (args.id ?? args.meetingId) as string | undefined;
   if (!remote() || (isTauri && (DEVICE_COMMANDS.has(cmd) || (target && localIds.has(target))))) {
     const r = await tauriInvoke<T>(cmd, args);
-    if (isTauri && remote() && (cmd === "start_recording" || cmd === "recording_state")) {
-      const id = cmd === "start_recording" ? (r as string) : (r as { meeting_id: string } | null)?.meeting_id;
+    if (isTauri && remote() && (cmd === "start_recording" || cmd === "recording_state" || cmd === "import_audio_path")) {
+      const id = cmd === "recording_state" ? (r as { meeting_id: string } | null)?.meeting_id : (r as string);
       if (id) localIds.add(id);
     }
     return r;

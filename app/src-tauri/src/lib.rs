@@ -471,20 +471,37 @@ async fn import_audio(app: AppHandle, request: tauri::ipc::Request<'_>) -> CmdRe
         return Err("dosya gelmedi".into());
     };
     let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-    let ext = header("x-ext").to_lowercase();
+    let ended_at = header("x-ended-at").parse::<i64>().ok();
+    import_from(&app, Box::new(std::io::Cursor::new(bytes.clone())), header("x-ext").to_lowercase(), ended_at).await
+}
+
+/// The same for a file dropped on the window: read from disk as it decodes, not held in memory.
+#[tauri::command]
+async fn import_audio_path(app: AppHandle, path: String) -> CmdResult<String> {
+    let path = std::path::PathBuf::from(path);
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if !["mp3", "m4a", "mp4", "aac", "wav", "flac", "ogg", "oga", "opus", "webm", "mov"].contains(&ext.as_str()) {
+        return Err("bu bir ses dosyası değil".into());
+    }
+    let file = std::fs::File::open(&path).map_err(|e| format!("dosya açılamadı: {e}"))?;
+    let ended_at = file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
+    import_from(&app, Box::new(file), ext, ended_at).await
+}
+
+async fn import_from(app: &AppHandle, src: Box<dyn symphonia::core::io::MediaSource>, ext: String, ended_at: Option<i64>) -> CmdResult<String> {
     let state = app.state::<AppState>();
     let id = db::new_id();
     let dir = state.data_dir.join("recordings");
     std::fs::create_dir_all(&dir).map_err(err)?;
     let path = dir.join(format!("{id}.wav"));
-    let (src, dst) = (std::io::Cursor::new(bytes.clone()), path.clone());
-    let ms = tokio::task::spawn_blocking(move || import::decode_to_wav(Box::new(src), &ext, &dst))
+    let dst = path.clone();
+    let ms = tokio::task::spawn_blocking(move || import::decode_to_wav(src, &ext, &dst))
         .await
         .map_err(err)?
         .map_err(anyerr)?;
     // A clock or a file time from nowhere (0, the future) would date it before 1970 or ahead.
     let now = db::now_ms();
-    let ended_at = header("x-ended-at").parse::<i64>().ok().map(|t| t.min(now)).filter(|&t| t > ms).unwrap_or(now);
+    let ended_at = ended_at.map(|t| t.min(now)).filter(|&t| t > ms).unwrap_or(now);
     let saved = {
         let conn = state.db.lock().unwrap();
         db::create_meeting(&conn, &id, "in_person", &path.to_string_lossy())
@@ -496,6 +513,7 @@ async fn import_audio(app: AppHandle, request: tauri::ipc::Request<'_>) -> CmdRe
         let _ = std::fs::remove_file(&path);
         return Err(anyerr(e));
     }
+    // Signed in, the queue sends it to the server like a recording made here.
     state.queue.send(id.clone()).map_err(err)?;
     let _ = app.emit("meeting:status", &id);
     Ok(id)
@@ -647,6 +665,7 @@ pub fn run() {
             list_chats,
             get_chat,
             import_audio,
+            import_audio_path,
             delete_meeting,
         ])
         .run(tauri::generate_context!())

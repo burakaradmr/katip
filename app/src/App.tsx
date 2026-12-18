@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { getAccount, importAudio, isTauri, listen } from "@/bridge";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { latestRelease, type Release } from "@/lib/update";
 import { AnimatePresence, motion } from "framer-motion";
@@ -451,6 +452,13 @@ export default function App() {
         </div>
       )}
       <Toast message={error} onClose={() => setError(null)} />
+      <DropImport
+        onImported={(id) => {
+          setView({ kind: "meeting", id });
+          refresh();
+        }}
+        onError={(e) => setError(e)}
+      />
       <AnimatePresence>
         {deleting && (
           <motion.div
@@ -480,6 +488,70 @@ function CloseSheetOn({ view }: { view: View }) {
   const { setOpenMobile } = useSidebar();
   useEffect(() => setOpenMobile(false), [view, setOpenMobile]);
   return null;
+}
+
+/** A file dropped anywhere on the window is imported, like "Ses dosyası yükle". */
+function DropImport(props: { onImported: (id: string) => void; onError: (e: string) => void }) {
+  const [state, setState] = useState<"idle" | "over" | "busy">("idle");
+  const [progress, setProgress] = useState(0);
+  const cb = useRef(props);
+  cb.current = props;
+  useEffect(() => {
+    const show = (s: "idle" | "over") => setState((cur) => (cur === "busy" ? cur : s));
+    const run = async (name: string, job: () => Promise<string>) => {
+      setState("busy");
+      setProgress(0);
+      try {
+        cb.current.onImported(await job());
+      } catch (e) {
+        cb.current.onError(`${name} yüklenemedi: ${e}`);
+      } finally {
+        setState("idle");
+      }
+    };
+    if (isTauri) {
+      // The desktop gets paths, not files: Rust reads the file itself.
+      const un = getCurrentWebview().onDragDropEvent((e) => {
+        const p = e.payload;
+        if (p.type === "enter" || p.type === "over") show("over");
+        else if (p.type === "leave") show("idle");
+        else if (p.paths[0]) {
+          const path = p.paths[0];
+          run(path.split(/[\\/]/).pop() ?? path, () => api.importAudioPath(path));
+        } else show("idle");
+      });
+      return () => void un.then((f) => f());
+    }
+    // Browser: only drags that carry files; enter/leave fire for every child element crossed.
+    const hasFiles = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes("Files");
+    let depth = 0;
+    const enter = (e: DragEvent) => hasFiles(e) && (depth++, show("over"));
+    const over = (e: DragEvent) => hasFiles(e) && e.preventDefault();
+    const leave = (e: DragEvent) => hasFiles(e) && --depth <= 0 && ((depth = 0), show("idle"));
+    const drop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth = 0;
+      const f = e.dataTransfer?.files[0];
+      if (f) run(f.name, () => importAudio(f, setProgress));
+      else show("idle");
+    };
+    const on: [string, (e: DragEvent) => unknown][] = [["dragenter", enter], ["dragover", over], ["dragleave", leave], ["drop", drop]];
+    on.forEach(([n, f]) => window.addEventListener(n, f as EventListener));
+    return () => on.forEach(([n, f]) => window.removeEventListener(n, f as EventListener));
+  }, []);
+  if (state === "idle") return null;
+  return (
+    <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-background/70 backdrop-blur-sm">
+      <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed bg-card px-10 py-8 text-center">
+        {state === "over" ? <UploadIcon className="size-6" /> : <LoaderIcon className="size-6 animate-spin" />}
+        <p className="font-medium">
+          {state === "over" ? "Ses dosyasını bırak" : progress > 0 && progress < 1 ? `Yükleniyor… %${Math.round(progress * 100)}` : "İçe aktarılıyor…"}
+        </p>
+        <p className="text-sm text-muted-foreground">Toplantı olarak eklenir, kendi kaydın gibi işlenir.</p>
+      </div>
+    </div>
+  );
 }
 
 const DISMISSED_UPDATE = "katip.update.dismissed";
