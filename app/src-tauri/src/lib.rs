@@ -88,12 +88,25 @@ async fn check_claude_cli() -> CmdResult<String> {
     Ok(v["result"].as_str().unwrap_or_default().to_string())
 }
 
+/// Only Katip's own export names: no Windows device names (CON, NUL), no paths, no other file types.
+fn export_name_ok(name: &str) -> bool {
+    let stem = name.strip_prefix("katip-").and_then(|n| n.strip_suffix(".json")).unwrap_or("");
+    !stem.is_empty() && stem.len() <= 60 && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+#[test]
+fn export_names() {
+    assert!(export_name_ok("katip-2026-12-18.json"));
+    for bad in ["CON.json", "katip-.json", "katip-../x.json", "katip-a.bat", "katip-a.json.", "../katip-a.json", "katip-a b.json"] {
+        assert!(!export_name_ok(bad), "{bad}");
+    }
+}
+
 /// Writes a text file into the user's Downloads folder (the webview holds back repeated
-/// downloads it starts itself). Only a plain file name is accepted. Returns the full path.
+/// downloads it starts itself). Only a Katip export name is accepted. Returns the full path.
 #[tauri::command]
 fn save_to_downloads(app: AppHandle, name: String, contents: String) -> CmdResult<String> {
-    let ok = !name.is_empty() && name.len() <= 120 && !name.starts_with('.') && name.chars().all(|c| c.is_alphanumeric() || " ._-".contains(c));
-    if !ok {
+    if !export_name_ok(&name) {
         return Err("geçersiz dosya adı".into());
     }
     let path = app.path().download_dir().map_err(err)?.join(name);

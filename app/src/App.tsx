@@ -89,8 +89,9 @@ export default function App() {
     const n = ++seq.current;
     api.listMeetings(query, tagFilter).then((m) => n === seq.current && setMeetings(m)).catch((e) => setError(String(e)));
     // Where each hit is in the transcript, shown under the result.
+    // Cleared first: the old query's snippets must not sit under the new results.
+    setSnippets({});
     if (query.trim()) api.searchSnippets(query).then((s) => n === seq.current && setSnippets(s), () => {});
-    else setSnippets({});
     api.listTags().then(setTags);
     api.allTasks(false).then((t) => setOpenTasks(t.length));
   }, [query, tagFilter]);

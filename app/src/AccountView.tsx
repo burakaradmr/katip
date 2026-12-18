@@ -88,6 +88,8 @@ export function LoginScreen() {
 export function AccountPanel() {
   const acc = getAccount();
   const [saved, setSaved] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   if (!acc) {
     return isTauri ? (
       <>
@@ -122,13 +124,26 @@ export function AccountPanel() {
         <p className="truncate text-sm font-medium">{acc.email}</p>
         <p className="truncate text-xs text-muted-foreground">{acc.server}</p>
       </div>
-      <Button size="sm" variant="ghost" onClick={() => downloadLibrary().catch(() => {})} title="Özetler, dökümler, konuşmacılar, görevler ve etiketler tek JSON dosyasında (ses hariç)">
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={exporting}
+        onClick={() => {
+          setExporting(true);
+          setExportError(null);
+          downloadLibrary()
+            .catch((e) => setExportError(String(e)))
+            .finally(() => setExporting(false));
+        }}
+        title="Özetler, dökümler, konuşmacılar, görevler ve etiketler tek JSON dosyasında (ses hariç)"
+      >
         <DownloadIcon /> Verilerimi indir
       </Button>
       <Button size="sm" variant="outline" onClick={logout}>
         <LogOutIcon /> Çıkış
       </Button>
       {saved && <p className="w-full text-xs break-all text-muted-foreground">İndirildi: {saved}</p>}
+      {exportError && <p className="w-full text-xs text-destructive">İndirilemedi: {exportError}</p>}
     </div>
   );
 }

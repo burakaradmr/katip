@@ -250,12 +250,12 @@ pub fn list_meetings(
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-/// User text -> safe FTS5 query: every word quoted, prefix match, all words required.
 /// For a search: per meeting, the best matching bit of its transcript (a few words around the hit).
 pub fn search_snippets(conn: &Connection, query: &str) -> Result<std::collections::HashMap<String, String>> {
     let q = query.trim();
     let mut out = std::collections::HashMap::new();
-    if q.is_empty() {
+    // One letter matches nearly every segment: costly on each keystroke and no help to read.
+    if q.chars().count() < 2 {
         return Ok(out);
     }
     let mut st = conn.prepare(
@@ -270,6 +270,7 @@ pub fn search_snippets(conn: &Connection, query: &str) -> Result<std::collection
     Ok(out)
 }
 
+/// User text -> safe FTS5 query: every word quoted, prefix match, all words required.
 pub fn fts_query(q: &str) -> String {
     q.split_whitespace()
         .map(|w| format!("\"{}\"*", w.replace('"', "")))

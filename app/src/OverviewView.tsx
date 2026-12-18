@@ -38,9 +38,13 @@ export function OverviewView(props: {
   const [meetings, setMeetings] = useState<MeetingRow[]>(props.meetings);
   const loadTasks = () => api.allTasks(false).then(setTasks);
   useEffect(() => {
-    api.listMeetings().then(setMeetings, () => {});
+    let stale = false; // an older answer landing last must not replace a newer one
+    api.listMeetings().then((m) => !stale && setMeetings(m), () => {});
     loadTasks();
     api.getSettings().then((s) => setVaultSet(!!s.brain_vault));
+    return () => {
+      stale = true;
+    };
   }, [props.meetings]);
 
   const now = Date.now();
