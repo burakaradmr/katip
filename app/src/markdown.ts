@@ -5,9 +5,19 @@
 const escape = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
-const inline = (s: string) => escape(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+const bold = (s: string) => s.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
 
-export function renderMarkdown(md: string): string {
+// Chat answers cite their source as [text](katip:<meeting id>) or [text](katip:<id>@mm:ss).
+// Only this form becomes a link, with the id limited to id characters and no href to follow.
+const CITE = /\[([^\]\n]+?)\]\(katip:([0-9A-Za-z-]{1,64})(?:@(\d{1,4}):([0-5]\d))?\)/g;
+const cites = (s: string) =>
+  s.replace(CITE, (_, text, id, min, sec) => {
+    const at = min === undefined ? "" : ` data-at="${(Number(min) * 60 + Number(sec)) * 1000}"`;
+    return `<a href="#" class="cite" data-meeting="${id}"${at}>${text}</a>`;
+  });
+
+export function renderMarkdown(md: string, opts: { cites?: boolean } = {}): string {
+  const inline = (s: string) => (opts.cites ? cites(bold(escape(s))) : bold(escape(s)));
   const out: string[] = [];
   let inList = false;
   const closeList = () => {

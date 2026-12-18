@@ -81,6 +81,20 @@ fn header(sample_rate: u32, channels: u16, data_len: u32) -> [u8; 44] {
 }
 
 /// Reads one channel of a 16-bit WAV between two times, as a new mono WAV (for speaker clips).
+/// Length of the audio in a WAV this app wrote (44-byte header), from its format and file size.
+pub fn duration_ms(path: &Path) -> io::Result<u64> {
+    use std::io::Read;
+    let mut file = File::open(path)?;
+    let mut h = [0u8; 44];
+    file.read_exact(&mut h)?;
+    let channels = u16::from_le_bytes([h[22], h[23]]) as u64;
+    let rate = u32::from_le_bytes([h[24], h[25], h[26], h[27]]) as u64;
+    if &h[0..4] != b"RIFF" || channels == 0 || rate == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "not a wav"));
+    }
+    Ok((file.metadata()?.len() - HEADER_LEN) / (channels * 2) * 1000 / rate)
+}
+
 pub fn extract_clip(path: &Path, channel: u16, start_ms: u64, end_ms: u64) -> io::Result<Vec<u8>> {
     use std::io::Read;
     let mut file = File::open(path)?;
@@ -132,6 +146,13 @@ mod tests {
         w.flush().unwrap();
         drop(w);
         assert_eq!(repair(&p2).unwrap(), 200);
+        // 100 samples, 2 channels at 16 kHz = 50 frames ≈ 3 ms; a second of stereo 48 kHz = 1000 ms.
+        assert_eq!(duration_ms(&p2).unwrap(), 3);
+        let p3 = dir.path().join("d.wav");
+        let mut w = WavWriter::create(&p3, 48000, 2).unwrap();
+        w.write_samples(&vec![0; 96000]).unwrap();
+        w.finish().unwrap();
+        assert_eq!(duration_ms(&p3).unwrap(), 1000);
     }
 
     #[test]

@@ -84,6 +84,8 @@
 }
 
 .dark {
+    /* Native controls (a <select>'s open list) draw dark too; otherwise its options are white on white. */
+    color-scheme: dark;
     --background: oklch(0.145 0 0);
     --foreground: oklch(0.985 0 0);
     --card: oklch(0.205 0 0);
@@ -150,6 +152,7 @@
 .prose ul { @apply my-1.5 list-disc pl-5; }
 .prose li { @apply my-0.5 leading-relaxed; }
 .prose strong { @apply font-semibold; }
+.prose a.cite { @apply cursor-pointer font-medium underline decoration-muted-foreground/50 decoration-dotted underline-offset-2 hover:decoration-foreground; }
 
 /* Floating recorder / prompt windows have no frame: the page itself is the window. */
 body.floating { background: transparent; overflow: hidden; }

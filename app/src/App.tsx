@@ -55,7 +55,7 @@ import { PeopleView } from "./PeopleView";
 
 export type View =
   | { kind: "overview" }
-  | { kind: "meeting"; id: string; find?: string }
+  | { kind: "meeting"; id: string; find?: string; at?: number }
   | { kind: "chat"; draft?: string }
   | { kind: "tasks" }
   | { kind: "people" }
@@ -358,6 +358,7 @@ export default function App() {
                 <MeetingView
                   id={view.id}
                   find={view.find}
+                  at={view.at}
                   isRecording={recording?.meeting_id === view.id}
                   onDeleted={() => {
                     setView({ kind: "overview" });
@@ -368,7 +369,7 @@ export default function App() {
               )}
               {view.kind === "chat" && (
                 <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4">
-                  <ChatPanel key={view.draft ?? ""} meetingId={null} draft={view.draft} />
+                  <ChatPanel key={view.draft ?? ""} meetingId={null} draft={view.draft} onCite={(id, at) => setView({ kind: "meeting", id, at })} />
                 </div>
               )}
               {view.kind === "tasks" && <TasksView onOpenMeeting={(id) => setView({ kind: "meeting", id })} onChanged={refresh} />}

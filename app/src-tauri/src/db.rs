@@ -148,6 +148,11 @@ pub fn finish_recording(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn set_duration(conn: &Connection, id: &str, ms: i64) -> Result<()> {
+    conn.execute("UPDATE meetings SET ended_at = started_at + ?2 WHERE id = ?1", params![id, ms])?;
+    Ok(())
+}
+
 pub fn set_status(conn: &Connection, id: &str, status: &str, error: Option<&str>) -> Result<()> {
     conn.execute(
         "UPDATE meetings SET status = ?2, error = ?3, updated_at = ?4 WHERE id = ?1",
@@ -1139,8 +1144,7 @@ pub fn brain_note(conn: &Connection, id: &str) -> Result<crate::brain::MeetingNo
     Ok(crate::brain::MeetingNote {
         id: d.row.id.clone(),
         title: d.row.title.clone(),
-        // shortcut: UTC date; a meeting after 21:00 in Turkey gets the next day's date
-        date: fmt_date(d.row.started_at),
+        date: local_date(conn, d.row.started_at)?.0,
         duration_min: d.row.ended_at.map(|e| ((e - d.row.started_at) as f64 / 60_000.0).round() as i64).unwrap_or(0),
         participants,
         tags: d.tags.iter().map(|t| t.name.clone()).collect(),
@@ -1231,21 +1235,6 @@ pub fn chat_meeting(conn: &Connection, chat_id: &str) -> Result<Option<String>> 
     )?)
 }
 
-pub fn fmt_date(ms: i64) -> String {
-    // Days since epoch -> civil date (UTC), enough for the model to tell meetings apart.
-    let days = ms.div_euclid(86_400_000);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
-    format!("{y:04}-{m:02}-{d:02}")
-}
-
 /// Everything about one meeting the model needs to answer questions about it.
 pub fn meeting_context(conn: &Connection, id: &str) -> Result<String> {
     let (title, started, summary): (String, i64, Option<String>) = conn.query_row(
@@ -1254,8 +1243,8 @@ pub fn meeting_context(conn: &Connection, id: &str) -> Result<String> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let mut out = format!(
-        "<meeting title=\"{title}\" date=\"{}\">\n",
-        fmt_date(started)
+        "<meeting id=\"{id}\" title=\"{title}\" date=\"{}\">\n",
+        local_date(conn, started)?.0
     );
     if let Some(s) = summary {
         out.push_str(&format!("<summary>\n{s}\n</summary>\n"));
@@ -1285,11 +1274,12 @@ pub fn library_context(conn: &Connection, question: &str, max_meetings: i64) -> 
     let mut out = format!("<today>{today}, {}</today>\n<open_tasks>\n", DAYS[wd.rem_euclid(7) as usize]);
     for t in all_tasks(conn, false)?.iter().take(200) {
         out.push_str(&format!(
-            "- {}{}{} (meeting: \"{}\")\n",
+            "- {}{}{} (meeting: \"{}\", id {})\n",
             t.task.text,
             t.task.assignee.as_deref().map(|a| format!(" — {a}")).unwrap_or_default(),
             t.task.due.as_deref().map(|d| format!(" — due {d}")).unwrap_or_default(),
-            t.meeting_title.as_deref().unwrap_or("")
+            t.meeting_title.as_deref().unwrap_or(""),
+            t.meeting_id.as_deref().unwrap_or("-")
         ));
     }
     out.push_str("</open_tasks>\n<meetings>\n");
@@ -1309,7 +1299,7 @@ pub fn library_context(conn: &Connection, question: &str, max_meetings: i64) -> 
         let (id, title, started, summary) = row?;
         out.push_str(&format!(
             "<meeting id=\"{id}\" title=\"{title}\" date=\"{}\">\n{summary}\n</meeting>\n",
-            fmt_date(started)
+            local_date(conn, started)?.0
         ));
     }
     out.push_str("</meetings>\n");
@@ -1320,25 +1310,26 @@ pub fn library_context(conn: &Connection, question: &str, max_meetings: i64) -> 
         .collect();
     if !words.is_empty() {
         let mut st = conn.prepare(
-            "SELECT m.title, m.started_at, s.start_ms, s.text FROM segments_fts f
+            "SELECT m.id, m.title, m.started_at, s.start_ms, s.text FROM segments_fts f
              JOIN segments s ON s.id = f.rowid JOIN meetings m ON m.id = s.meeting_id
              WHERE segments_fts MATCH ?1 ORDER BY rank LIMIT 60",
         )?;
         let hits = st.query_map([words.join(" OR ")], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
+                r.get::<_, String>(1)?,
                 r.get::<_, i64>(2)?,
-                r.get::<_, String>(3)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
             ))
         })?;
         out.push_str("<transcript_matches>\n");
         for h in hits {
-            let (title, started, at, text) = h?;
+            let (id, title, started, at, text) = h?;
             let t = at / 1000;
             out.push_str(&format!(
-                "{} \"{}\" [{:02}:{:02}] {}\n",
-                fmt_date(started),
+                "{} \"{}\" (id {id}) [{:02}:{:02}] {}\n",
+                local_date(conn, started)?.0,
                 title,
                 t / 60,
                 t % 60,
@@ -1438,6 +1429,9 @@ mod tests {
             vec![("m1".to_string(), "recording".to_string())]
         );
         finish_recording(&c, "m1").unwrap();
+        set_duration(&c, "m1", 9000).unwrap();
+        let len: i64 = c.query_row("SELECT ended_at - started_at FROM meetings WHERE id = 'm1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(len, 9000);
         let segs = vec![
             seg(0, 0, 0, 3000, "Merhaba, bütçeyi konuşalım."),
             seg(1, 0, 3000, 9000, "Tamam, rakamları cuma gönderirim."),
@@ -1563,13 +1557,12 @@ mod tests {
         let ctx = library_context(&c, "Teklif ne zaman gidiyor?", 10).unwrap();
         assert!(ctx.contains("title=\"Teklif\""));
         assert!(ctx.starts_with("<today>"));
-        assert!(ctx.contains("- Teklifi gönder — due 2026-12-18 (meeting: \"Teklif\")"));
-        assert!(ctx.contains("[01:01] Fiyat teklifini"));
-        assert!(
-            meeting_context(&c, "m1")
-                .unwrap()
-                .contains("Konuşmacı 1: Fiyat")
-        );
+        // Meeting ids are in the context so answers can link to the source.
+        assert!(ctx.contains("- Teklifi gönder — due 2026-12-18 (meeting: \"Teklif\", id m1)"));
+        assert!(ctx.contains("\"Teklif\" (id m1) [01:01] Fiyat teklifini"));
+        let mc = meeting_context(&c, "m1").unwrap();
+        assert!(mc.starts_with("<meeting id=\"m1\""));
+        assert!(mc.contains("Konuşmacı 1: Fiyat"));
 
         let chat = create_chat(&c, Some("m1"), "Soru").unwrap();
         add_chat_message(&c, &chat, "user", "merhaba \"dünya\"").unwrap();
@@ -1578,8 +1571,6 @@ mod tests {
         assert_eq!(msgs[0].text, "merhaba \"dünya\"");
         assert_eq!(list_chats(&c, Some("m1")).unwrap().len(), 1);
         assert_eq!(list_chats(&c, None).unwrap().len(), 0);
-        assert_eq!(fmt_date(0), "1970-01-01");
-        assert_eq!(fmt_date(1_797_500_000_000), "2026-12-17");
     }
 
     #[test]

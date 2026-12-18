@@ -14,7 +14,8 @@ const SUGGESTIONS_ALL = ["Bu hafta hangi kararları aldık?", "Açık kalan gör
 /** Ask AI. With `meetingId` it answers about that meeting; without, across all meetings. */
 export const WEEK_QUESTION = "Bu hafta hangi toplantıları yaptık? Alınan kararları, açık görevleri ve yaklaşan son tarihleri özetle.";
 
-export function ChatPanel(props: { meetingId: string | null; draft?: string }) {
+/** `onCite` opens the meeting a cited link points to, at the cited time (ms) when there is one. */
+export function ChatPanel(props: { meetingId: string | null; draft?: string; onCite?: (meetingId: string, at?: number) => void }) {
   const [draft, setDraft] = useState<{ text: string } | undefined>(props.draft ? { text: props.draft } : undefined);
   const [chats, setChats] = useState<ChatRow[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -101,7 +102,18 @@ export function ChatPanel(props: { meetingId: string | null; draft?: string }) {
           allowAttachments={false}
           placeholder={mentions.length ? "Bir şey sor, @ ile birini an…" : "Bir şey sor…"}
           onSend={({ text, model }) => send(text, model)}
-          renderAssistant={(t) => <div className="prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(t) }} />}
+          renderAssistant={(t) => (
+            <div
+              className="prose"
+              onClick={(e) => {
+                const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("a.cite");
+                if (!a) return;
+                e.preventDefault();
+                props.onCite?.(a.dataset.meeting!, a.dataset.at ? Number(a.dataset.at) : undefined);
+              }}
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(t, { cites: true }) }}
+            />
+          )}
           draft={draft}
           className="max-w-none"
           threadClassName="h-[min(56vh,560px)]"

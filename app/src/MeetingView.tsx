@@ -40,7 +40,15 @@ const STAGES: { key: keyof MeetingDetail; label: string }[] = [
   { key: "tasks_status", label: "Görevler" },
 ];
 
-export function MeetingView(props: { id: string; find?: string; isRecording: boolean; onDeleted: () => void; onChanged: () => void }) {
+export function MeetingView(props: {
+  id: string;
+  find?: string;
+  /** Open the transcript at this time (ms), e.g. from a chat citation. */
+  at?: number;
+  isRecording: boolean;
+  onDeleted: () => void;
+  onChanged: () => void;
+}) {
   const { id } = props;
   const [m, setM] = useState<MeetingDetail | null>(null);
   const [segments, setSegments] = useState<Segment[]>([]);
@@ -56,6 +64,15 @@ export function MeetingView(props: { id: string; find?: string; isRecording: boo
     jumped.current = key;
     setTab("transcript");
   }, [id, props.find, segments]);
+  // A cited moment: a new object each time, so citing the same moment twice jumps twice.
+  const [jump, setJump] = useState<{ at: number } | null>(null);
+  const jumpTo = (at: number) => {
+    setJump({ at });
+    setTab("transcript");
+  };
+  useEffect(() => {
+    if (props.at !== undefined) jumpTo(props.at);
+  }, [id, props.at]);
 
   useEffect(() => {
     if (wasRecording.current && !props.isRecording) setTab("summary");
@@ -221,7 +238,7 @@ export function MeetingView(props: { id: string; find?: string; isRecording: boo
           )}
           {tab === "transcript" &&
             (segments.length ? (
-              <Transcript meetingId={id} segments={segments} find={props.find} />
+              <Transcript meetingId={id} segments={segments} find={props.find} jump={jump} />
             ) : (
               <EmptyState icon={<ChatsCircle />} title="Transkript henüz yok">
                 {props.isRecording ? "Kayıt bitince hazırlanır." : "İşleme bitince burada görünür."}
@@ -237,7 +254,9 @@ export function MeetingView(props: { id: string; find?: string; isRecording: boo
             />
           )}
           {tab === "scratchpad" && <Scratchpad initial={m.scratchpad_md} onSave={(v) => api.updateMeeting(id, "scratchpad_md", v)} />}
-          {tab === "ask" && <ChatPanel meetingId={id} />}
+          {tab === "ask" && (
+            <ChatPanel meetingId={id} onCite={(mid, at) => mid === id && (at === undefined ? setTab("summary") : jumpTo(at))} />
+          )}
         </motion.section>
       </AnimatePresence>
     </div>
@@ -378,7 +397,7 @@ export function Marked({ text, find }: { text: string; find?: string }) {
   return <>{out}</>;
 }
 
-function Transcript(props: { meetingId: string; segments: Segment[]; find?: string }) {
+function Transcript(props: { meetingId: string; segments: Segment[]; find?: string; jump?: { at: number } | null }) {
   const audio = useRef<HTMLAudioElement>(null);
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -394,6 +413,8 @@ function Transcript(props: { meetingId: string; segments: Segment[]; find?: stri
     setPlaying(false);
     setDur(0);
     setAt(-1);
+    startAt.current = 0;
+    cited.current = null; // a cited moment is applied again after this reset
     audioUrl(props.meetingId).then(
       (u) => !stale && setSrc(u),
       () => !stale && setSrc(null),
@@ -403,6 +424,8 @@ function Transcript(props: { meetingId: string; segments: Segment[]; find?: stri
     };
   }, [props.meetingId]);
   const player = !!src && !failed;
+  // Where the player starts once the audio loads: a cited moment may arrive before the audio.
+  const startAt = useRef(0);
   // The element routed through Web Audio and its context: a new element (another meeting)
   // gets its own, and the old context is closed.
   const mixed = useRef<{ el: HTMLAudioElement; ctx: AudioContext } | null>(null);
@@ -451,6 +474,21 @@ function Transcript(props: { meetingId: string; segments: Segment[]; find?: stri
     el.scrollIntoView({ block: "center" });
   });
 
+  // A cited moment, once per citation: the line it points to is highlighted, scrolled to and
+  // queued in the player. Cited times are whole seconds, so the line starting within that second counts.
+  const cited = useRef<object | null>(null);
+  useEffect(() => {
+    const j = props.jump;
+    if (!j || cited.current === j || !props.segments.length) return;
+    cited.current = j;
+    const seg = props.segments.filter((s) => s.start_ms <= j.at + 999).pop() ?? props.segments[0];
+    setAt(seg.start_ms);
+    startAt.current = seg.start_ms;
+    if (audio.current && audio.current.readyState > 0) audio.current.currentTime = seg.start_ms / 1000;
+    const rows = [...document.querySelectorAll<HTMLElement>("[data-start]")];
+    rows.filter((r) => Number(r.dataset.start) <= seg.start_ms).pop()?.scrollIntoView({ block: "center" });
+  });
+
   // Consecutive lines from the same speaker are shown as one block.
   const blocks: Segment[][] = [];
   for (const s of props.segments) {
@@ -467,7 +505,10 @@ function Transcript(props: { meetingId: string; segments: Segment[]; find?: stri
             src={src}
             crossOrigin="anonymous"
             preload="metadata"
-            onLoadedMetadata={(e) => setDur(e.currentTarget.duration * 1000)}
+            onLoadedMetadata={(e) => {
+              setDur(e.currentTarget.duration * 1000);
+              if (startAt.current) e.currentTarget.currentTime = startAt.current / 1000;
+            }}
             onTimeUpdate={(e) => setAt(e.currentTarget.currentTime * 1000)}
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
@@ -516,6 +557,7 @@ function Transcript(props: { meetingId: string; segments: Segment[]; find?: stri
       {blocks.map((b, i) => (
         <motion.div
           key={b[0].id}
+          data-start={b[0].start_ms}
           data-hit={props.find && b.some((s) => hits(s.text, props.find!).length) ? "" : undefined}
           initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0 }}

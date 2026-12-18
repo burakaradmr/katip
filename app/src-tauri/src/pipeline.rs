@@ -272,10 +272,15 @@ pub fn resume(app: &AppHandle) -> Result<()> {
         let list = db::unfinished(&conn)?;
         for (id, status) in &list {
             if status == "recording" {
+                db::finish_recording(&conn, id)?;
                 if let Some(p) = db::audio_path(&conn, id)? {
                     let _ = crate::wav::repair(p.as_ref());
+                    // The app stopped mid-recording (a crash, a shutdown): the meeting ended where
+                    // its audio does, not at this launch, maybe a day later.
+                    if let Ok(ms) = crate::wav::duration_ms(p.as_ref()) {
+                        db::set_duration(&conn, id, ms as i64)?;
+                    }
                 }
-                db::finish_recording(&conn, id)?;
             }
         }
         list
