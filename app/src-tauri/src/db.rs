@@ -148,6 +148,11 @@ pub fn finish_recording(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn set_times(conn: &Connection, id: &str, started_at: i64, ended_at: i64) -> Result<()> {
+    conn.execute("UPDATE meetings SET started_at = ?2, ended_at = ?3 WHERE id = ?1", params![id, started_at, ended_at])?;
+    Ok(())
+}
+
 pub fn set_duration(conn: &Connection, id: &str, ms: i64) -> Result<()> {
     conn.execute("UPDATE meetings SET ended_at = started_at + ?2 WHERE id = ?1", params![id, ms])?;
     Ok(())

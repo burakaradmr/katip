@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { getAccount, isTauri, listen } from "@/bridge";
+import { getAccount, importAudio, isTauri, listen } from "@/bridge";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -7,6 +7,7 @@ import {
   ContactRoundIcon,
   LayoutDashboardIcon,
   LayoutTemplateIcon,
+  LoaderIcon,
   LogInIcon,
   MicIcon,
   MinusIcon,
@@ -204,6 +205,13 @@ export default function App() {
                       </TooltipTrigger>
                       <TooltipContent>Yüz yüze toplantı (sadece mikrofon)</TooltipContent>
                     </Tooltip>
+                    <ImportButton
+                      onImported={(id) => {
+                        setView({ kind: "meeting", id });
+                        refresh();
+                      }}
+                      onError={(e) => setError(e)}
+                    />
                   </SidebarMenuItem>
                 </motion.div>
               )}
@@ -413,6 +421,54 @@ function CloseSheetOn({ view }: { view: View }) {
   const { setOpenMobile } = useSidebar();
   useEffect(() => setOpenMobile(false), [view, setOpenMobile]);
   return null;
+}
+
+/** "Ses dosyası yükle": a recording made elsewhere becomes a meeting, processed like one made here. */
+function ImportButton(props: { onImported: (id: string) => void; onError: (e: string) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [progress, setProgress] = useState<number | null>(null);
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          aria-label={progress === null ? "Ses dosyası yükle" : "Yükleniyor"}
+          disabled={progress !== null}
+          onClick={() => input.current?.click()}
+          className="size-8 group-data-[collapsible=icon]:hidden"
+          size="icon"
+          variant="outline"
+        >
+          {progress === null ? (
+            <UploadIcon />
+          ) : progress > 0 && progress < 1 ? (
+            <span className="font-mono text-[10px] tabular-nums">{Math.round(progress * 100)}</span>
+          ) : (
+            <LoaderIcon className="animate-spin" />
+          )}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>Ses dosyası yükle (telefon kaydı, Zoom kaydı…)</TooltipContent>
+      <input
+        ref={input}
+        type="file"
+        hidden
+        accept="audio/*,video/mp4,.m4a,.mp3,.wav,.flac,.ogg,.opus,.aac,.webm,.mp4,.mov"
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          e.target.value = ""; // the same file can be picked again after an error
+          if (!file) return;
+          setProgress(0);
+          try {
+            props.onImported(await importAudio(file, setProgress));
+          } catch (err) {
+            props.onError(`${file.name} yüklenemedi: ${err}`);
+          } finally {
+            setProgress(null);
+          }
+        }}
+      />
+    </Tooltip>
+  );
 }
 
 /** `waiting`: the recording has stopped and only its upload is left (it failed, or the page was

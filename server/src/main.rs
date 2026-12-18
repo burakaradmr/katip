@@ -296,9 +296,11 @@ async fn upload(
     let demuxer = match ext {
         "wav" => "wav",
         "webm" => "matroska",
-        "mp4" | "m4a" => "mov",
-        "ogg" => "ogg",
+        "mp4" | "m4a" | "mov" => "mov",
+        "ogg" | "opus" => "ogg",
         "mp3" => "mp3",
+        "aac" => "aac",
+        "flac" => "flac",
         _ => return Err(anyhow::anyhow!("desteklenmeyen ses biçimi").into()),
     };
     // `id`: a meeting started with start_recording, or the desktop's own id for its recording
@@ -330,7 +332,9 @@ async fn upload(
 
     save_body(body, &raw).await?;
 
-    if ext == "wav" {
+    // The app's own WAVs pass as they are; any other WAV (another recorder's, 24-bit, extra
+    // header chunks) is rewritten like the rest, or its length and speaker clips come out wrong.
+    if ext == "wav" && plain_wav(&raw) {
         tokio::fs::rename(&raw, &tmp).await.map_err(anyhow::Error::from)?;
     } else {
         // 16 kHz PCM with a plain 44-byte header, which wav::extract_clip expects.
@@ -366,9 +370,13 @@ async fn upload(
         } else {
             db::create_meeting(&conn, &id, source, &wav.to_string_lossy())?;
         }
-        let started_at: i64 = match q.get("started_at").and_then(|s| s.parse().ok()) {
-            Some(t) => t,
-            None => conn.query_row("SELECT started_at FROM meetings WHERE id = ?1", [&id], |r| r.get(0)).map_err(anyhow::Error::from)?,
+        let param = |k: &str| q.get(k).and_then(|s| s.parse::<i64>().ok());
+        // An uploaded file knows when it was saved (`ended_at`), roughly when its recording ended.
+        let ended_at = param("ended_at").filter(|&t| t > duration_ms && t <= db::now_ms());
+        let started_at: i64 = match (param("started_at"), ended_at) {
+            (Some(t), _) => t,
+            (None, Some(end)) => end - duration_ms,
+            _ => conn.query_row("SELECT started_at FROM meetings WHERE id = ?1", [&id], |r| r.get(0)).map_err(anyhow::Error::from)?,
         };
         db::finish_recording(&conn, &id)?;
         conn.execute(
@@ -449,6 +457,20 @@ async fn audio(
     let path = path.filter(|p| p.starts_with(&user.dir) && p.is_file()).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "kayıt yok".into()))?;
     let res = ServeFile::new(path).try_call(req).await.map_err(anyhow::Error::from)?;
     Ok(res.map(Body::new).into_response())
+}
+
+/// A WAV as this app writes it: 16-bit PCM right after a 44-byte header.
+fn plain_wav(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut h = [0u8; 44];
+    let read = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut h));
+    read.is_ok()
+        && &h[0..4] == b"RIFF"
+        && &h[8..16] == b"WAVEfmt "
+        && h[16..20] == 16u32.to_le_bytes()
+        && h[20..22] == 1u16.to_le_bytes()
+        && h[34..36] == 16u16.to_le_bytes()
+        && &h[36..40] == b"data"
 }
 
 fn wav_duration_ms(path: &std::path::Path) -> Option<i64> {
@@ -706,6 +728,22 @@ mod tests {
         assert_eq!(ex["meetings"].as_array().unwrap().len(), n + 1);
         assert!(ex["meetings"][0]["meeting"].get("audio_path").is_none());
         assert_eq!(call(&app, "POST", "/api/rpc/export_library", Some(&b), json!({})).await.1["meetings"], json!([]));
+        // An uploaded file with no meeting yet: a new one, dated back from when the file was saved.
+        let req = axum::http::Request::post("/api/upload?ext=wav&ended_at=1797600000000").header("authorization", format!("Bearer {a}")).body(Body::from(wav.clone())).unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        let file_id: String = serde_json::from_slice(&body).unwrap();
+        let m = call(&app, "POST", "/api/rpc/get_meeting", Some(&a), json!({ "id": file_id })).await.1;
+        assert_eq!((m["started_at"].as_i64(), m["ended_at"].as_i64()), (Some(1797600000000 - 1000), Some(1797600000000)));
+        // Only the app's own plain WAV skips ffmpeg; one with a longer format chunk does not.
+        let dir = tempfile::tempdir().unwrap();
+        let (plain, odd) = (dir.path().join("a.wav"), dir.path().join("b.wav"));
+        std::fs::write(&plain, &wav).unwrap();
+        let mut w18 = wav.clone();
+        w18[16..20].copy_from_slice(&18u32.to_le_bytes());
+        std::fs::write(&odd, &w18).unwrap();
+        assert!(plain_wav(&plain) && !plain_wav(&odd));
         assert_eq!(desk("..%2Fx", wav).await.unwrap().status(), StatusCode::BAD_REQUEST);
         // "Sil" on the phone's copy keeps a meeting whose audio did arrive, and drops an empty one.
         assert_eq!(call(&app, "POST", "/api/rpc/discard_recording", Some(&a), json!({ "id": rec })).await.1, json!(false));

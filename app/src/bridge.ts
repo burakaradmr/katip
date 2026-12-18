@@ -133,6 +133,36 @@ export async function audioUrl(id: string, freshKey = false): Promise<string | n
   return path && convertFileSrc(path);
 }
 
+/** A recording made elsewhere (a voice memo, a Zoom recording) becomes a meeting; returns its id.
+ * The file's time is when it was saved, roughly when its recording ended. */
+export async function importAudio(file: File, onProgress?: (done: number) => void): Promise<string> {
+  const ext = file.name.includes(".") ? file.name.split(".").pop()!.toLowerCase() : "";
+  if (isTauri && !remote()) {
+    return tauriInvoke<string>("import_audio", new Uint8Array(await file.arrayBuffer()), {
+      headers: { "x-ext": ext, "x-ended-at": String(file.lastModified) },
+    });
+  }
+  // XHR, not fetch: an hour of audio takes a while to send, and only XHR tells how far it got.
+  const acc = getAccount();
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", `${acc?.server ?? defaultServer}/api/upload?ext=${encodeURIComponent(ext)}&ended_at=${file.lastModified}`);
+    if (acc) x.setRequestHeader("Authorization", `Bearer ${acc.token}`);
+    x.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total);
+    x.onload = () => {
+      let body: { error?: string } | string | null = null;
+      try {
+        body = JSON.parse(x.responseText);
+      } catch {}
+      if (x.status === 401 && acc) setAccount(null);
+      if (x.status >= 200 && x.status < 300) resolve(body as string);
+      else reject((body as { error?: string } | null)?.error ?? `HTTP ${x.status}`);
+    };
+    x.onerror = () => reject("Yükleme kesildi; bağlantını kontrol edip yeniden dene.");
+    x.send(file);
+  });
+}
+
 function rpc<T>(cmd: string, args: Record<string, unknown>) {
   return api<T>(`/api/rpc/${cmd}`, {
     method: "POST",

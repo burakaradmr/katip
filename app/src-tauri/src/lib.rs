@@ -2,6 +2,7 @@ mod brain;
 mod control;
 mod db;
 mod detect;
+mod import;
 mod llm;
 pub mod mcp;
 mod pipeline;
@@ -461,6 +462,38 @@ fn get_chat(state: State<AppState>, chat_id: String) -> CmdResult<Vec<db::ChatMe
     db::chat_messages(&state.db.lock().unwrap(), &chat_id).map_err(anyerr)
 }
 
+/// A recording made elsewhere becomes a meeting, processed like one recorded here. The raw
+/// body is the file; `x-ext` its extension, `x-ended-at` when it was saved (ms), roughly the
+/// end of the recording.
+#[tauri::command]
+async fn import_audio(app: AppHandle, request: tauri::ipc::Request<'_>) -> CmdResult<String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("dosya gelmedi".into());
+    };
+    let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let ext = header("x-ext").to_lowercase();
+    let ended_at = header("x-ended-at").parse::<i64>().ok().filter(|&t| t > 0 && t <= db::now_ms()).unwrap_or_else(db::now_ms);
+    let state = app.state::<AppState>();
+    let id = db::new_id();
+    let dir = state.data_dir.join("recordings");
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let path = dir.join(format!("{id}.wav"));
+    let (src, dst) = (std::io::Cursor::new(bytes.clone()), path.clone());
+    let ms = tokio::task::spawn_blocking(move || import::decode_to_wav(Box::new(src), &ext, &dst))
+        .await
+        .map_err(err)?
+        .map_err(anyerr)?;
+    {
+        let conn = state.db.lock().unwrap();
+        db::create_meeting(&conn, &id, "in_person", &path.to_string_lossy()).map_err(anyerr)?;
+        db::finish_recording(&conn, &id).map_err(anyerr)?;
+        db::set_times(&conn, &id, ended_at - ms, ended_at).map_err(anyerr)?;
+    }
+    state.queue.send(id.clone()).map_err(err)?;
+    let _ = app.emit("meeting:status", &id);
+    Ok(id)
+}
+
 #[tauri::command]
 fn delete_meeting(state: State<AppState>, id: String) -> CmdResult<()> {
     if state
@@ -606,6 +639,7 @@ pub fn run() {
             chat_send,
             list_chats,
             get_chat,
+            import_audio,
             delete_meeting,
         ])
         .run(tauri::generate_context!())
