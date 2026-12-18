@@ -49,6 +49,8 @@ export interface MeetingDetail extends MeetingRow {
   speakers: Speaker[];
   tasks: Task[];
   tags: Tag[];
+  /** Topics of a long meeting and where each starts; empty for a short one. */
+  chapters: { title: string; start_ms: number }[];
 }
 
 export interface Segment {

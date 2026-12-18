@@ -13,6 +13,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0005_task_due.sql"),
     include_str!("../migrations/0006_speaker_suggestion.sql"),
     include_str!("../migrations/0007_task_assignee_name.sql"),
+    include_str!("../migrations/0008_chapters.sql"),
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -99,6 +100,14 @@ pub struct MeetingDetail {
     pub speakers: Vec<Speaker>,
     pub tasks: Vec<Task>,
     pub tags: Vec<Tag>,
+    pub chapters: Vec<Chapter>,
+}
+
+/// A topic of the meeting and where in the recording it starts.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Chapter {
+    pub title: String,
+    pub start_ms: i64,
 }
 
 #[derive(Serialize, Debug)]
@@ -145,6 +154,13 @@ pub fn finish_recording(conn: &Connection, id: &str) -> Result<()> {
          WHERE id = ?1 AND status = 'recording'",
         params![id, now],
     )?;
+    Ok(())
+}
+
+/// Replaces the meeting's topic sections (none: the column is cleared).
+pub fn save_chapters(conn: &Connection, id: &str, chapters: &[Chapter]) -> Result<()> {
+    let json = (!chapters.is_empty()).then(|| serde_json::to_string(chapters)).transpose()?;
+    conn.execute("UPDATE meetings SET chapters = ?2 WHERE id = ?1", params![id, json])?;
     Ok(())
 }
 
@@ -293,7 +309,7 @@ pub fn get_meeting(conn: &Connection, id: &str) -> Result<Option<MeetingDetail>>
         .query_row(
             "SELECT id, title, started_at, ended_at, status, short_summary, source, language,
                     summary_md, scratchpad_md, transcript_status, speakers_status, summary_status,
-                    tasks_status, error, stt_provider, template_id, brain_source
+                    tasks_status, error, stt_provider, template_id, brain_source, chapters
              FROM meetings WHERE id = ?1",
             [id],
             |r| {
@@ -321,6 +337,10 @@ pub fn get_meeting(conn: &Connection, id: &str) -> Result<Option<MeetingDetail>>
                     speakers: vec![],
                     tasks: vec![],
                     tags: vec![],
+                    chapters: r
+                        .get::<_, Option<String>>(18)?
+                        .and_then(|j| serde_json::from_str(&j).ok())
+                        .unwrap_or_default(),
                 })
             },
         )
@@ -1435,6 +1455,11 @@ mod tests {
         );
         finish_recording(&c, "m1").unwrap();
         set_duration(&c, "m1", 9000).unwrap();
+        let ch = vec![Chapter { title: "Bütçe".into(), start_ms: 3000 }];
+        save_chapters(&c, "m1", &ch).unwrap();
+        assert_eq!(get_meeting(&c, "m1").unwrap().unwrap().chapters, ch);
+        save_chapters(&c, "m1", &[]).unwrap();
+        assert!(get_meeting(&c, "m1").unwrap().unwrap().chapters.is_empty());
         let len: i64 = c.query_row("SELECT ended_at - started_at FROM meetings WHERE id = 'm1'", [], |r| r.get(0)).unwrap();
         assert_eq!(len, 9000);
         let segs = vec![

@@ -22,6 +22,15 @@ pub struct Notes {
     pub tasks: Vec<NoteTask>,
     #[serde(default)]
     pub speaker_names: Vec<SpeakerName>,
+    #[serde(default)]
+    pub chapters: Vec<NoteChapter>,
+}
+
+/// A topic of the meeting; `start` is a transcript time as written there ("12:04").
+#[derive(Deserialize, Debug, PartialEq)]
+pub struct NoteChapter {
+    pub title: String,
+    pub start: String,
 }
 
 /// An unnamed speaker's name as heard in the meeting ("Ayşe, sen...").
@@ -41,6 +50,26 @@ pub struct NoteTask {
 }
 
 impl Notes {
+    /// The chapters with times the transcript can have ("mm:ss", minutes past 59 too, or
+    /// "h:mm:ss"), in order, each later than the one before; others are dropped.
+    pub fn chapter_list(&self) -> Vec<crate::db::Chapter> {
+        let mut out: Vec<crate::db::Chapter> = vec![];
+        for c in &self.chapters {
+            let parts: Option<Vec<i64>> = c.start.trim().split(':').map(|p| p.parse().ok()).collect();
+            let secs = match parts.as_deref() {
+                Some([m, s]) if *s < 60 => m * 60 + s,
+                Some([h, m, s]) if *m < 60 && *s < 60 => h * 3600 + m * 60 + s,
+                _ => continue,
+            };
+            let title = c.title.trim();
+            if title.is_empty() || out.last().is_some_and(|l| l.start_ms >= secs * 1000) {
+                continue;
+            }
+            out.push(crate::db::Chapter { title: title.to_string(), start_ms: secs * 1000 });
+        }
+        out
+    }
+
     pub fn new_tasks(&self) -> Vec<NewTask> {
         self.tasks
             .iter()
@@ -77,9 +106,15 @@ pub fn notes_schema() -> serde_json::Value {
                 "properties": {"label": {"type": "string"}, "name": {"type": "string"}},
                 "required": ["label", "name"],
                 "additionalProperties": false
+            }},
+            "chapters": {"type": "array", "items": {
+                "type": "object",
+                "properties": {"title": {"type": "string"}, "start": {"type": "string"}},
+                "required": ["title", "start"],
+                "additionalProperties": false
             }}
         },
-        "required": ["title", "short_summary", "summary_md", "tasks", "speaker_names"],
+        "required": ["title", "short_summary", "summary_md", "tasks", "speaker_names", "chapters"],
         "additionalProperties": false
     })
 }
@@ -125,6 +160,7 @@ pub fn notes_prompt(
          - summary_md: Markdown. {structure}\n\
          - tasks: concrete action items someone committed to or was asked to do. `assignee` is the person's name exactly as in the transcript (for a placeholder speaker whose name you give in speaker_names, that name), or \"\" if unclear. `due` is the deadline as YYYY-MM-DD when one was said (resolve words like \"yarın\", \"cuma\", \"haftaya\" from the meeting date, {meeting_date}), else \"\". No tasks invented.\n\
          - speaker_names: for a speaker shown with a placeholder label (like \"Konuşmacı 2\") whose own name is clear from the conversation, because others address them by it or they introduce themselves: {{label, name}} with the label exactly as in the transcript and the name as said. Not when a name is only mentioned about someone else, and not when unsure; usually [].\n\
+         - chapters: when the meeting runs longer than about 8 minutes, its topics in order, 3 to 12 of them, each a short title (2-6 words) and `start`, the time of the first transcript line on that topic, copied exactly as written in the transcript (like \"12:04\"); the first starts at the first line. A shorter meeting: [].\n\
          Only use facts in the transcript. Names of speakers: {speakers}.\n\
          The scratchpad holds the user's own notes; use it to understand priorities but do not copy it verbatim.\n\n\
          <scratchpad>\n{scratchpad}\n</scratchpad>\n\n<transcript>\n{transcript}</transcript>",
@@ -361,12 +397,31 @@ fn demo_notes() -> Notes {
             NoteTask { text: "Tasarım taslağını pazartesi paylaş".into(), assignee: String::new(), due: String::new() },
         ],
         speaker_names: vec![],
+        chapters: vec![],
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chapter_times_are_read_as_the_transcript_writes_them() {
+        let n = parse_notes_json(
+            r#"{"title":"t","short_summary":"s","summary_md":"m","tasks":[],"chapters":[
+                {"title":"Giriş","start":"00:00"},{"title":" Bütçe ","start":"12:04"},
+                {"title":"Geri dönüş","start":"11:00"},{"title":"Saat yok","start":"yarım"},
+                {"title":"Uzun","start":"75:30"},{"title":"Saatli","start":"1:20:05"},{"title":"","start":"90:00"}]}"#,
+        )
+        .unwrap();
+        let got: Vec<_> = n.chapter_list().into_iter().map(|c| (c.title, c.start_ms)).collect();
+        assert_eq!(
+            got,
+            vec![("Giriş".into(), 0), ("Bütçe".into(), 724_000), ("Uzun".into(), 4_530_000), ("Saatli".into(), 4_805_000)]
+        );
+        // Notes from before chapters existed still parse.
+        assert!(parse_notes_json(r#"{"title":"t","short_summary":"s","summary_md":"m","tasks":[]}"#).unwrap().chapter_list().is_empty());
+    }
 
     #[test]
     fn parses_api_response_with_thinking_block() {
@@ -429,5 +484,35 @@ mod tests {
         assert!(!got.iter().any(|(l, _)| *l == "Konuşmacı 3"), "never named");
         println!("{:?}", n.tasks);
         assert!(n.tasks.iter().any(|t| t.assignee == "Ayşe"), "the report task goes to Ayşe by name");
+    }
+
+    #[tokio::test]
+    #[ignore = "calls the Claude CLI (subscription)"]
+    async fn splits_a_long_meeting_into_chapters() {
+        // 24 minutes, three topics in turn: budget, the fair, hiring.
+        let topics = [
+            ["Pazarlama bütçesini konuşalım, reklam harcaması arttı.", "Sosyal medya payı yüzde kırk oldu.", "Toplam bütçe iki yüz bin lirada kalsın."],
+            ["Fuar standı baskıya gitti.", "Broşürler salı gelecek, kargo gecikebilir.", "Fuar ayın yirmi altısında başlıyor."],
+            ["Yeni yazılımcı alımına geçelim.", "İki aday mülakata kaldı.", "Teklifi cuma gönderelim."],
+        ];
+        let mut t = String::new();
+        for (i, topic) in topics.iter().enumerate() {
+            for k in 0..16 {
+                let sec = i * 480 + k * 30;
+                t.push_str(&format!("[{:02}:{:02}] Konuşmacı {}: {}\n", sec / 60, sec % 60, 1 + k % 2, topic[k % 3]));
+            }
+        }
+        let names = ["Konuşmacı 1".into(), "Konuşmacı 2".into()];
+        let n = cli_notes(&notes_prompt(&t, "", None, "tr", &names, "2026-12-18, Friday")).await.unwrap();
+        let ch = n.chapter_list();
+        println!("{ch:?}");
+        assert!((3..=12).contains(&ch.len()), "three topics, three or more chapters");
+        assert_eq!(ch[0].start_ms, 0);
+        // Each topic change (08:00, 16:00) starts a chapter.
+        assert!(ch.iter().any(|c| c.start_ms == 480_000) && ch.iter().any(|c| c.start_ms == 960_000));
+
+        // A one-minute meeting gets none.
+        let short = "[00:00] Konuşmacı 1: Bütçe iki yüz bin.\n[00:20] Konuşmacı 2: Tamam, anlaştık.\n";
+        assert!(cli_notes(&notes_prompt(short, "", None, "tr", &names, "2026-12-18, Friday")).await.unwrap().chapter_list().is_empty());
     }
 }

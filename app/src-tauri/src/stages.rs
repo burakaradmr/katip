@@ -112,6 +112,7 @@ async fn run_inner(cx: &Ctx<'_>, id: &str) -> Result<()> {
         )?;
         let names: Vec<_> = notes.speaker_names.iter().map(|n| (n.label.clone(), n.name.clone())).collect();
         db::suggest_speaker_names(&cx.db.lock().unwrap(), id, &names)?;
+        db::save_chapters(&cx.db.lock().unwrap(), id, &notes.chapter_list())?;
         mark(cx, id, "summary")?;
         mark(cx, id, "tasks")?;
     }

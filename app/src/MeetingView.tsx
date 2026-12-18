@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { audioUrl, getAccount, isTauri, listen } from "@/bridge";
 import { AnimatePresence, motion } from "framer-motion";
 import { Article, ChatsCircle, CheckSquare, NotePencil, Sparkle } from "@phosphor-icons/react";
@@ -234,11 +234,12 @@ export function MeetingView(props: {
             <div className="flex flex-col gap-3">
               {m.status === "ready" && <TemplatePicker value={m.template_id} onChange={(t) => rewrite(() => api.applyTemplate(id, t))} />}
               <Summary m={m} onSave={(v) => run(() => api.updateMeeting(id, "summary_md", v))} />
+              {m.chapters.length > 0 && segments.length > 0 && <Chapters chapters={m.chapters} onOpen={jumpTo} />}
             </div>
           )}
           {tab === "transcript" &&
             (segments.length ? (
-              <Transcript meetingId={id} segments={segments} find={props.find} jump={jump} />
+              <Transcript meetingId={id} segments={segments} find={props.find} jump={jump} chapters={m.chapters} />
             ) : (
               <EmptyState icon={<ChatsCircle />} title="Transkript henüz yok">
                 {props.isRecording ? "Kayıt bitince hazırlanır." : "İşleme bitince burada görünür."}
@@ -397,7 +398,34 @@ export function Marked({ text, find }: { text: string; find?: string }) {
   return <>{out}</>;
 }
 
-function Transcript(props: { meetingId: string; segments: Segment[]; find?: string; jump?: { at: number } | null }) {
+/** The meeting's topics with their start times; a click opens the transcript there. */
+function Chapters(props: { chapters: MeetingDetail["chapters"]; onOpen: (ms: number) => void }) {
+  return (
+    <Card className="shadow-none dark:ring-0">
+      <CardContent className="flex flex-col gap-0.5">
+        <h3 className="mb-1.5 text-sm font-semibold">Bölümler</h3>
+        {props.chapters.map((c) => (
+          <button
+            key={c.start_ms}
+            onClick={() => props.onOpen(c.start_ms)}
+            className="flex items-baseline gap-3 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted"
+          >
+            <span className="w-12 shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{formatClock(c.start_ms)}</span>
+            <span>{c.title}</span>
+          </button>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
+function Transcript(props: {
+  meetingId: string;
+  segments: Segment[];
+  find?: string;
+  jump?: { at: number } | null;
+  chapters: MeetingDetail["chapters"];
+}) {
   const audio = useRef<HTMLAudioElement>(null);
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -496,6 +524,13 @@ function Transcript(props: { meetingId: string; segments: Segment[]; find?: stri
     if (last && last[0].speaker_id === s.speaker_id) last.push(s);
     else blocks.push([s]);
   }
+  // Each topic's title goes above the block it starts in (times are whole seconds).
+  const titles = new Map<number, string[]>();
+  for (const c of props.chapters) {
+    let i = 0;
+    while (i + 1 < blocks.length && blocks[i + 1][0].start_ms <= c.start_ms + 999) i++;
+    titles.set(i, [...(titles.get(i) ?? []), c.title]);
+  }
   return (
     <div className="flex flex-col gap-1">
       {player && (
@@ -555,8 +590,14 @@ function Transcript(props: { meetingId: string; segments: Segment[]; find?: stri
         </div>
       )}
       {blocks.map((b, i) => (
-        <motion.div
-          key={b[0].id}
+        <Fragment key={b[0].id}>
+          {titles.get(i)?.map((t) => (
+            <div key={t} className="mt-4 mb-1 flex items-center gap-3 px-2 text-xs font-semibold text-muted-foreground first:mt-0">
+              {t}
+              <span className="h-px flex-1 bg-border" />
+            </div>
+          ))}
+          <motion.div
           data-start={b[0].start_ms}
           data-hit={props.find && b.some((s) => hits(s.text, props.find!).length) ? "" : undefined}
           initial={{ opacity: 0, y: 4 }}
@@ -596,6 +637,7 @@ function Transcript(props: { meetingId: string; segments: Segment[]; find?: stri
             </p>
           </div>
         </motion.div>
+        </Fragment>
       ))}
     </div>
   );
@@ -975,6 +1017,11 @@ export function meetingMarkdown(m: MeetingDetail, segments: Segment[]) {
   out.push(meta.join(" · "), "");
   // The summary brings its own "##" sections.
   if (m.summary_md?.trim()) out.push(m.summary_md.trim(), "");
+  if (m.chapters.length) {
+    out.push("## Bölümler", "");
+    for (const c of m.chapters) out.push(`- ${formatClock(c.start_ms)} ${c.title}`);
+    out.push("");
+  }
   if (m.tasks.length) {
     out.push("## Görevler", "");
     for (const t of m.tasks) out.push(`- [${t.done ? "x" : " "}] ${t.text}${t.assignee ? ` (${t.assignee})` : ""}${t.due ? ` — son tarih ${t.due}` : ""}`);
