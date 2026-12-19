@@ -33,7 +33,7 @@ import { EmptyState, FadeIn, SELECT, SPRING, StatusBadge } from "@/components/ap
 import { ChatPanel } from "./ChatPanel";
 import { DueDate } from "./DueDate";
 import { Assignee } from "./Assignee";
-import { hits } from "@/lib/text";
+import { hits, taskLines } from "@/lib/text";
 
 type Tab = "summary" | "transcript" | "tasks" | "scratchpad" | "ask";
 
@@ -850,6 +850,7 @@ function TaskList(props: {
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [newText, setNewText] = useState("");
+  const [copied, setCopied] = useState(false);
   const [people, setPeople] = useState<string[]>([]);
   useEffect(() => {
     api.listPeople().then(setPeople, () => {});
@@ -911,6 +912,19 @@ function TaskList(props: {
           >
             <input className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground" placeholder="Görev ekle" value={newText} onChange={(e) => setNewText(e.target.value)} />
           </form>
+          {props.tasks.length > 0 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 text-xs text-muted-foreground"
+              title="Görevleri mesaja yapıştırılacak metin olarak kopyalar"
+              onClick={() =>
+                navigator.clipboard.writeText(taskLines(props.tasks)).then(() => (setCopied(true), setTimeout(() => setCopied(false), 1500)), () => {})
+              }
+            >
+              {copied ? <CheckIcon /> : <CopyIcon />} {copied ? "Kopyalandı" : "Kopyala"}
+            </Button>
+          )}
         </li>
       </ul>
     </Card>

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dayGroup, daysUntil, dueGroup, dueLabel, hits, nameKey } from "./text.ts";
+import { dayGroup, daysUntil, dueGroup, dueLabel, hits, nameKey, taskLines } from "./text.ts";
 
 test("hits: case-insensitive the Turkish way, indices into the original text", () => {
   assert.deepEqual(hits("Kurşun hafif kaldı. kurşun", "KURŞUN"), [
@@ -51,4 +51,14 @@ test("dueGroup: late, today, tomorrow, this week, later, undated, done", () => {
 test("nameKey: one key for a name however it is cased or typed", () => {
   for (const [a, b] of [["İrem", "irem"], ["Işıl", "ışıl"], ["İsmail", "Ismail"], ["ÇAĞLA", "çağla"]]) assert.equal(nameKey(a), nameKey(b));
   assert.notEqual(nameKey("Ayşe"), nameKey("Ayse"));
+});
+
+test("taskLines: one line per task with deadline and person", () => {
+  const today = new Date(2026, 11, 19, 3, 0);
+  const tasks = [
+    { text: "Teklifi gönder", done: false, due: "2026-12-18", assignee: "Ayşe" },
+    { text: "Planı güncelle", done: true, due: "2026-12-21", assignee: null },
+  ];
+  assert.equal(taskLines(tasks, true, today), "☐ Teklifi gönder (Gecikti · 18 Ara, Ayşe)\n☑ Planı güncelle");
+  assert.equal(taskLines(tasks.slice(0, 1), false, today), "☐ Teklifi gönder (Gecikti · 18 Ara)");
 });

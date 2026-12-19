@@ -60,3 +60,17 @@ export function dueGroup(due: string | null, done: boolean, today = new Date()) 
 
 /** A name's comparison key, like the database's COLLATE TR: case-blind, and I/İ/ı/i are one letter. */
 export const nameKey = (s: string) => s.replace(/[İIı]/g, "i").toLocaleLowerCase("tr");
+
+/** Tasks as plain text to paste into a message, one line each: "☐ Teklifi gönder (Cuma, Ayşe)". */
+export function taskLines(
+  tasks: { text: string; done: boolean; due: string | null; assignee: string | null }[],
+  withPerson = true,
+  today = new Date(),
+) {
+  return tasks
+    .map((t) => {
+      const about = [t.due && !t.done && dueLabel(t.due, today), withPerson && t.assignee].filter(Boolean).join(", ");
+      return `${t.done ? "☑" : "☐"} ${t.text}${about ? ` (${about})` : ""}`;
+    })
+    .join("\n");
+}

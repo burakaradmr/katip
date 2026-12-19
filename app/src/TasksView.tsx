@@ -9,7 +9,7 @@ import { DueDate } from "./DueDate";
 import { Assignee } from "./Assignee";
 import { invoke, isTauri } from "@/bridge";
 import { Input } from "@/components/ui/input";
-import { dueGroup, dueLabel, hits, localDate, nameKey } from "@/lib/text";
+import { dueGroup, hits, localDate, nameKey, taskLines } from "@/lib/text";
 import { tasksIcs } from "@/lib/ics";
 import { EmptyState, PageTitle, SELECT, SPRING, Toggle } from "@/components/app-ui";
 
@@ -46,11 +46,7 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
   const [copied, setCopied] = useState(false);
   // The list as shown, as plain text to paste into a message; the person is left out when filtered by them.
   async function copyList() {
-    const line = (t: TaskWithMeeting) => {
-      const about = [t.due && !t.done && dueLabel(t.due), !active && t.assignee].filter(Boolean).join(", ");
-      return `${t.done ? "☑" : "☐"} ${t.text}${about ? ` (${about})` : ""}`;
-    };
-    await navigator.clipboard.writeText(shown.map(line).join("\n"));
+    await navigator.clipboard.writeText(taskLines(shown, !active));
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   }
