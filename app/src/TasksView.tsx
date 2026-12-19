@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { CalendarPlusIcon, CheckSquareIcon, SearchIcon } from "lucide-react";
+import { CalendarPlusIcon, CheckIcon, CheckSquareIcon, CopyIcon, SearchIcon } from "lucide-react";
 import { api, formatDate, TaskWithMeeting } from "@/api";
 import { cn } from "@/lib/utils";
 import { Card } from "@/components/ui/card";
@@ -9,7 +9,7 @@ import { DueDate } from "./DueDate";
 import { Assignee } from "./Assignee";
 import { invoke, isTauri } from "@/bridge";
 import { Input } from "@/components/ui/input";
-import { dueGroup, hits, localDate } from "@/lib/text";
+import { dueGroup, dueLabel, hits, localDate } from "@/lib/text";
 import { tasksIcs } from "@/lib/ics";
 import { EmptyState, PageTitle, SELECT, SPRING, Toggle } from "@/components/app-ui";
 
@@ -40,6 +40,17 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
   // What is shown (so the person filter applies), open and with a deadline.
   const dated = shown.filter((t) => t.due && !t.done);
   const [saved, setSaved] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  // The list as shown, as plain text to paste into a message; the person is left out when filtered by them.
+  async function copyList() {
+    const line = (t: TaskWithMeeting) => {
+      const about = [t.due && !t.done && dueLabel(t.due), !active && t.assignee].filter(Boolean).join(", ");
+      return `${t.done ? "☑" : "☐"} ${t.text}${about ? ` (${about})` : ""}`;
+    };
+    await navigator.clipboard.writeText(shown.map(line).join("\n"));
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  }
   async function exportIcs() {
     const ics = tasksIcs(dated.map((t) => ({ id: t.id, text: t.text, due: t.due!, meeting: t.meeting_title, assignee: t.assignee })));
     const name = `katip-gorevler-${localDate(new Date())}.ics`;
@@ -68,6 +79,11 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
                 ))}
                 <option value="-">Kimseye verilmemiş</option>
               </select>
+            )}
+            {shown.length > 0 && (
+              <Button size="sm" variant="outline" onClick={() => copyList().catch(() => {})} title="Görünen görevleri mesaja yapıştırılacak metin olarak kopyalar">
+                {copied ? <CheckIcon /> : <CopyIcon />} {copied ? "Kopyalandı" : "Kopyala"}
+              </Button>
             )}
             {dated.length > 0 && (
               <Button size="sm" variant="outline" onClick={() => exportIcs().catch((e) => setSaved(`Aktarılamadı: ${e}`))} title="Son tarihli görevler, takvim dosyası (.ics) olarak; Outlook, Google ve Apple Takvim açar">
