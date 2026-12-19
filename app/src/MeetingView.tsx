@@ -21,7 +21,7 @@ import {
   PrinterIcon,
   XIcon,
 } from "lucide-react";
-import { api, formatClock, formatDate, MeetingDetail, Segment, Speaker, Tag, Template } from "@/api";
+import { api, formatClock, formatDate, MeetingDetail, Segment, Speaker, Tag, TaskWithMeeting, Template } from "@/api";
 import { renderMarkdown } from "@/markdown";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -298,6 +298,7 @@ export function MeetingView(props: {
               onAssign={(t, name) => run(() => api.setTaskAssignee(t, name, id))}
             />
           )}
+          {tab === "tasks" && m.tags.length > 0 && <CarriedTasks m={m} onChanged={props.onChanged} />}
           {tab === "scratchpad" && <Scratchpad initial={m.scratchpad_md} onSave={(v) => api.updateMeeting(id, "scratchpad_md", v)} />}
           {tab === "ask" && (
             <ChatPanel key={`${id}:${ask.n}`} meetingId={id} draft={ask.draft} onCite={(mid, at) => mid === id && (at === undefined ? setTab("summary") : jumpTo(at))} />
@@ -791,6 +792,47 @@ function Scratchpad(props: { initial: string; onSave: (v: string) => Promise<voi
         {saved ? <CheckIcon className="size-3" /> : <Loader2Icon className="size-3 animate-spin" />}
         {saved ? "Kaydedildi" : "Kaydediliyor…"}
       </p>
+    </div>
+  );
+}
+
+/** A recurring meeting (same tag): what is still open from its earlier meetings. */
+function CarriedTasks(props: { m: MeetingDetail; onChanged: () => void }) {
+  const { m } = props;
+  const [tasks, setTasks] = useState<TaskWithMeeting[]>([]);
+  const tagKey = m.tags.map((t) => t.id).join(",");
+  const load = useCallback(async () => {
+    const [lists, open] = await Promise.all([Promise.all(m.tags.map((t) => api.listMeetings(undefined, t.id))), api.allTasks(false)]);
+    const earlier = new Set(lists.flat().filter((r) => r.started_at < m.started_at).map((r) => r.id));
+    setTasks(open.filter((t) => t.meeting_id && earlier.has(t.meeting_id)));
+  }, [m.id, m.started_at, tagKey]);
+  useEffect(() => {
+    load().catch(() => setTasks([]));
+  }, [load]);
+  if (!tasks.length) return null;
+  return (
+    <div className="mt-4 flex flex-col gap-2">
+      <p className="px-1 text-xs text-muted-foreground">
+        Önceki {m.tags.map((t) => `#${t.name}`).join(", ")} toplantılarından açık kalanlar
+      </p>
+      <Card className="gap-0 py-1 shadow-none dark:ring-0">
+        <ul>
+          {tasks.map((t) => (
+            <li key={t.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2.5 last:border-b-0">
+              <input
+                type="checkbox"
+                className="size-4 accent-foreground"
+                aria-label="Tamamlandı"
+                onChange={() => api.setTaskDone(t.id, true, t.meeting_id!).then(() => (load(), props.onChanged()), () => load())}
+              />
+              <span className="min-w-0 flex-1 basis-48 text-sm">{t.text}</span>
+              <span className="text-xs text-muted-foreground">
+                {[t.assignee, t.meeting_title, t.meeting_started_at && formatDate(t.meeting_started_at)].filter(Boolean).join(" · ")}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </Card>
     </div>
   );
 }
