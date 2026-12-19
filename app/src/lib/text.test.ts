@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dayGroup, daysUntil, dueLabel, hits } from "./text.ts";
+import { dayGroup, daysUntil, dueGroup, dueLabel, hits } from "./text.ts";
 
 test("hits: case-insensitive the Turkish way, indices into the original text", () => {
   assert.deepEqual(hits("Kurşun hafif kaldı. kurşun", "KURŞUN"), [
@@ -37,4 +37,13 @@ test("dayGroup: today, yesterday, this week from Monday, then months", () => {
   const monday = new Date(2026, 11, 14, 9);
   assert.equal(dayGroup(at(11, 13), monday), "Dün");
   assert.equal(dayGroup(at(11, 12), monday), "Aralık");
+});
+
+test("dueGroup: late, today, tomorrow, this week, later, undated, done", () => {
+  const today = new Date(2026, 11, 19, 3, 0);
+  assert.deepEqual(
+    ["2026-12-18", "2026-12-19", "2026-12-20", "2026-12-25", "2026-12-26", null].map((d) => dueGroup(d, false, today)),
+    ["Gecikmiş", "Bugün", "Yarın", "7 gün içinde", "Daha sonra", "Tarihsiz"],
+  );
+  assert.equal(dueGroup("2026-12-18", true, today), "Tamamlandı");
 });

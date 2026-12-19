@@ -9,7 +9,7 @@ import { DueDate } from "./DueDate";
 import { Assignee } from "./Assignee";
 import { invoke, isTauri } from "@/bridge";
 import { Input } from "@/components/ui/input";
-import { hits, localDate } from "@/lib/text";
+import { dueGroup, hits, localDate } from "@/lib/text";
 import { tasksIcs } from "@/lib/ics";
 import { EmptyState, PageTitle, SELECT, SPRING, Toggle } from "@/components/app-ui";
 
@@ -35,6 +35,8 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
       (!active || (active === "-" ? !t.assignee : t.assignee === active)) &&
       (!query.trim() || [t.text, t.meeting_title, t.assignee].some((x) => x && hits(x, query).length)),
   );
+  const group = (t: TaskWithMeeting) => dueGroup(t.due, t.done);
+  const grouped = new Set(shown.map(group)).size > 1;
   // What is shown (so the person filter applies), open and with a deadline.
   const dated = shown.filter((t) => t.due && !t.done);
   const [saved, setSaved] = useState<string | null>(null);
@@ -95,7 +97,14 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
         <Card className="gap-0 py-1 shadow-none dark:ring-0">
           <ul>
             <AnimatePresence initial={false}>
-              {shown.map((t, i) => (
+              {shown.flatMap((t, i) => [
+                ...(grouped && (i === 0 || group(shown[i - 1]) !== group(t))
+                  ? [
+                      <motion.li key={`h-${group(t)}`} layout className="border-b px-4 pt-3 pb-1.5 text-xs font-medium text-muted-foreground">
+                        {group(t)}
+                      </motion.li>,
+                    ]
+                  : []),
                 <motion.li
                   key={t.id}
                   layout
@@ -130,8 +139,8 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
                       </Button>
                     )}
                   </div>
-                </motion.li>
-              ))}
+                </motion.li>,
+              ])}
             </AnimatePresence>
           </ul>
         </Card>

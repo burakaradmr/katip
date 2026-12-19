@@ -46,3 +46,14 @@ export function dayGroup(ms: number, now = new Date()) {
   if (ago < ((now.getDay() + 6) % 7) + 1) return "Bu hafta"; // days since Monday, today included
   return d.getFullYear() === now.getFullYear() ? MONTHS[d.getMonth()] : `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 }
+
+/** Tasks page heading for a task, in the order the list is sorted (done last, undated after dated). */
+export function dueGroup(due: string | null, done: boolean, today = new Date()) {
+  if (done) return "Tamamlandı";
+  if (!due) return "Tarihsiz";
+  const n = daysUntil(due, today);
+  if (n < 0) return "Gecikmiş";
+  if (n === 0) return "Bugün";
+  if (n === 1) return "Yarın";
+  return n < 7 ? "7 gün içinde" : "Daha sonra";
+}
