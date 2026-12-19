@@ -57,3 +57,6 @@ export function dueGroup(due: string | null, done: boolean, today = new Date()) 
   if (n === 1) return "Yarın";
   return n < 7 ? "7 gün içinde" : "Daha sonra";
 }
+
+/** A name's comparison key, like the database's COLLATE TR: case-blind, and I/İ/ı/i are one letter. */
+export const nameKey = (s: string) => s.replace(/[İIı]/g, "i").toLocaleLowerCase("tr");

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dayGroup, daysUntil, dueGroup, dueLabel, hits } from "./text.ts";
+import { dayGroup, daysUntil, dueGroup, dueLabel, hits, nameKey } from "./text.ts";
 
 test("hits: case-insensitive the Turkish way, indices into the original text", () => {
   assert.deepEqual(hits("Kurşun hafif kaldı. kurşun", "KURŞUN"), [
@@ -46,4 +46,9 @@ test("dueGroup: late, today, tomorrow, this week, later, undated, done", () => {
     ["Gecikmiş", "Bugün", "Yarın", "7 gün içinde", "Daha sonra", "Tarihsiz"],
   );
   assert.equal(dueGroup("2026-12-18", true, today), "Tamamlandı");
+});
+
+test("nameKey: one key for a name however it is cased or typed", () => {
+  for (const [a, b] of [["İrem", "irem"], ["Işıl", "ışıl"], ["İsmail", "Ismail"], ["ÇAĞLA", "çağla"]]) assert.equal(nameKey(a), nameKey(b));
+  assert.notEqual(nameKey("Ayşe"), nameKey("Ayse"));
 });

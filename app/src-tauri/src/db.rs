@@ -24,7 +24,20 @@ pub fn open(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// Lower case for names, Turkish-aware: SQLite's NOCASE only folds ASCII. I, İ, ı and i are all one
+/// letter here, so "İsmail", "Ismail" and "ismail" (typed or transcribed either way) are one person.
+pub fn tr_fold(s: &str) -> String {
+    s.chars()
+        .flat_map(|c| match c {
+            'İ' | 'I' | 'ı' => vec!['i'],
+            c => c.to_lowercase().collect(),
+        })
+        .collect()
+}
+
 pub fn init(conn: &Connection) -> Result<()> {
+    // Person names compare with COLLATE TR (see tr_fold).
+    conn.create_collation("TR", |a, b| tr_fold(a).cmp(&tr_fold(b)))?;
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
@@ -595,7 +608,7 @@ pub fn name_speaker(conn: &Connection, speaker_id: &str, name: &str) -> Result<(
     )?;
     // Tasks the notes gave to this name before anyone was called that now belong to the person.
     conn.execute(
-        "UPDATE tasks SET assignee_id = ?2 WHERE assignee_id IS NULL AND assignee_name = ?3 COLLATE NOCASE
+        "UPDATE tasks SET assignee_id = ?2 WHERE assignee_id IS NULL AND assignee_name = ?3 COLLATE TR
          AND meeting_id = (SELECT meeting_id FROM speakers WHERE id = ?1)",
         params![speaker_id, person, name],
     )?;
@@ -605,7 +618,7 @@ pub fn name_speaker(conn: &Connection, speaker_id: &str, name: &str) -> Result<(
 fn person_id(conn: &Connection, name: &str) -> Result<String> {
     if let Some(id) = conn
         .query_row(
-            "SELECT id FROM people WHERE name = ?1 COLLATE NOCASE",
+            "SELECT id FROM people WHERE name = ?1 COLLATE TR",
             [name],
             |r| r.get(0),
         )
@@ -653,7 +666,7 @@ pub fn people_overview(conn: &Connection) -> Result<Vec<PersonRow>> {
                 (SELECT COUNT(DISTINCT s.meeting_id) FROM speakers s WHERE s.person_id = p.id),
                 (SELECT MAX(m.started_at) FROM speakers s JOIN meetings m ON m.id = s.meeting_id WHERE s.person_id = p.id),
                 (SELECT COUNT(*) FROM tasks t WHERE t.done = 0 AND (t.assignee_id = p.id
-                   OR (t.assignee_id IS NULL AND t.assignee_name = p.name COLLATE NOCASE)))
+                   OR (t.assignee_id IS NULL AND t.assignee_name = p.name COLLATE TR)))
          FROM people p ORDER BY 3 IS NULL, 3 DESC, p.name",
     )?;
     let rows = st.query_map([], |r| Ok(PersonRow { name: r.get(0)?, meetings: r.get(1)?, last_met: r.get(2)?, open_tasks: r.get(3)? }))?;
@@ -668,11 +681,11 @@ pub fn rename_person(conn: &mut Connection, from: &str, to: &str) -> Result<(Str
     anyhow::ensure!(!to.is_empty(), "isim boş olamaz");
     let tx = conn.transaction()?;
     let (src, old): (String, String) = tx
-        .query_row("SELECT id, name FROM people WHERE name = ?1 COLLATE NOCASE", [from.trim()], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row("SELECT id, name FROM people WHERE name = ?1 COLLATE TR", [from.trim()], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?
         .context("kişi bulunamadı")?;
     let dst: Option<String> = tx
-        .query_row("SELECT id FROM people WHERE name = ?1 COLLATE NOCASE AND id <> ?2", [to, src.as_str()], |r| r.get(0))
+        .query_row("SELECT id FROM people WHERE name = ?1 COLLATE TR AND id <> ?2", [to, src.as_str()], |r| r.get(0))
         .optional()?;
     let kept = match dst {
         None => {
@@ -687,7 +700,7 @@ pub fn rename_person(conn: &mut Connection, from: &str, to: &str) -> Result<(Str
         }
     };
     tx.execute(
-        "UPDATE tasks SET assignee_id = ?1 WHERE assignee_id IS NULL AND assignee_name = ?2 COLLATE NOCASE",
+        "UPDATE tasks SET assignee_id = ?1 WHERE assignee_id IS NULL AND assignee_name = ?2 COLLATE TR",
         [&kept, &old],
     )?;
     let name = tx.query_row("SELECT name FROM people WHERE id = ?1", [&kept], |r| r.get(0))?;
@@ -699,7 +712,7 @@ pub fn rename_person(conn: &mut Connection, from: &str, to: &str) -> Result<(Str
 pub fn person_meetings(conn: &Connection, name: &str) -> Result<Vec<MeetingRow>> {
     let mut st = conn.prepare(
         "SELECT m.id, m.title, m.started_at, m.ended_at, m.status, m.short_summary FROM meetings m
-         WHERE m.id IN (SELECT s.meeting_id FROM speakers s JOIN people p ON p.id = s.person_id WHERE p.name = ?1 COLLATE NOCASE)
+         WHERE m.id IN (SELECT s.meeting_id FROM speakers s JOIN people p ON p.id = s.person_id WHERE p.name = ?1 COLLATE TR)
          ORDER BY m.started_at DESC LIMIT 500",
     )?;
     let rows = st.query_map([name.trim()], |r| {
@@ -735,6 +748,15 @@ pub fn valid_due(due: Option<&str>) -> Option<String> {
         _ => 0,
     };
     (1..=last).contains(&day).then(|| d.to_string())
+}
+
+#[test]
+fn turkish_names_match_whatever_the_case() {
+    let c = memory();
+    for (a, b) in [("İrem", "irem"), ("Işıl", "ışıl"), ("ÇAĞLA", "çağla"), ("ALİ", "Ali"), ("İsmail", "Ismail"), ("Irmak", "irmak")] {
+        assert_eq!(person_id(&c, a).unwrap(), person_id(&c, b).unwrap(), "{a} / {b}");
+    }
+    assert_ne!(person_id(&c, "Ayşe").unwrap(), person_id(&c, "Ayse").unwrap()); // only case folds, not letters
 }
 
 #[test]
@@ -802,7 +824,7 @@ pub fn save_notes(
         {
             Some(a) => tx
                 .query_row(
-                    "SELECT id FROM people WHERE name = ?1 COLLATE NOCASE",
+                    "SELECT id FROM people WHERE name = ?1 COLLATE TR",
                     [a],
                     |r| r.get(0),
                 )
@@ -859,7 +881,7 @@ pub fn edit_task(conn: &Connection, id: &str, text: &str) -> Result<()> {
 pub fn set_task_assignee(conn: &Connection, id: &str, name: Option<&str>) -> Result<()> {
     let name = name.map(str::trim).filter(|n| !n.is_empty());
     let person: Option<String> = match name {
-        Some(n) => conn.query_row("SELECT id FROM people WHERE name = ?1 COLLATE NOCASE", [n], |r| r.get(0)).optional()?,
+        Some(n) => conn.query_row("SELECT id FROM people WHERE name = ?1 COLLATE TR", [n], |r| r.get(0)).optional()?,
         None => None,
     };
     let changed = conn.execute(

@@ -9,7 +9,7 @@ import { DueDate } from "./DueDate";
 import { Assignee } from "./Assignee";
 import { invoke, isTauri } from "@/bridge";
 import { Input } from "@/components/ui/input";
-import { dueGroup, dueLabel, hits, localDate } from "@/lib/text";
+import { dueGroup, dueLabel, hits, localDate, nameKey } from "@/lib/text";
 import { tasksIcs } from "@/lib/ics";
 import { EmptyState, PageTitle, SELECT, SPRING, Toggle } from "@/components/app-ui";
 
@@ -26,13 +26,16 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
   useEffect(() => {
     api.listPeople().then(setPeople, () => {});
   }, []);
-  const assignees = [...new Set(tasks.map((t) => t.assignee).filter((a): a is string => !!a))].sort((a, b) => a.localeCompare(b, "tr"));
+  // One entry per person however their name was typed ("İrem", "irem"), spelled as first seen.
+  const byKey = new Map<string, string>();
+  for (const t of tasks) if (t.assignee && !byKey.has(nameKey(t.assignee))) byKey.set(nameKey(t.assignee), t.assignee);
+  const assignees = [...byKey.values()].sort((a, b) => a.localeCompare(b, "tr"));
   // A person with no tasks left (given away, or only done ones) falls back to everyone.
   const active = who === "-" || assignees.includes(who) ? who : "";
   const [query, setQuery] = useState("");
   const shown = tasks.filter(
     (t) =>
-      (!active || (active === "-" ? !t.assignee : t.assignee === active)) &&
+      (!active || (active === "-" ? !t.assignee : !!t.assignee && nameKey(t.assignee) === nameKey(active))) &&
       (!query.trim() || [t.text, t.meeting_title, t.assignee].some((x) => x && hits(x, query).length)),
   );
   const group = (t: TaskWithMeeting) => dueGroup(t.due, t.done);
