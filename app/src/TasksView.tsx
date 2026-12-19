@@ -31,7 +31,7 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
   for (const t of tasks) if (t.assignee && !byKey.has(nameKey(t.assignee))) byKey.set(nameKey(t.assignee), t.assignee);
   const assignees = [...byKey.values()].sort((a, b) => a.localeCompare(b, "tr"));
   // A person with no tasks left (given away, or only done ones) falls back to everyone.
-  const active = who === "-" || assignees.includes(who) ? who : "";
+  const active = who === "-" ? who : (assignees.find((a) => nameKey(a) === nameKey(who)) ?? "");
   const [query, setQuery] = useState("");
   const shown = tasks.filter(
     (t) =>

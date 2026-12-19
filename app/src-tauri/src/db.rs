@@ -36,7 +36,8 @@ pub fn tr_fold(s: &str) -> String {
 }
 
 pub fn init(conn: &Connection) -> Result<()> {
-    // Person names compare with COLLATE TR (see tr_fold).
+    // Person names compare with COLLATE TR (see tr_fold). Libraries from before it may hold "irem" and
+    // "İrem" as two people (NOCASE let both in), so lookups put the exact spelling first.
     conn.create_collation("TR", |a, b| tr_fold(a).cmp(&tr_fold(b)))?;
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -618,7 +619,7 @@ pub fn name_speaker(conn: &Connection, speaker_id: &str, name: &str) -> Result<(
 fn person_id(conn: &Connection, name: &str) -> Result<String> {
     if let Some(id) = conn
         .query_row(
-            "SELECT id FROM people WHERE name = ?1 COLLATE TR",
+            "SELECT id FROM people WHERE name = ?1 COLLATE TR ORDER BY name = ?1 DESC",
             [name],
             |r| r.get(0),
         )
@@ -681,11 +682,11 @@ pub fn rename_person(conn: &mut Connection, from: &str, to: &str) -> Result<(Str
     anyhow::ensure!(!to.is_empty(), "isim boş olamaz");
     let tx = conn.transaction()?;
     let (src, old): (String, String) = tx
-        .query_row("SELECT id, name FROM people WHERE name = ?1 COLLATE TR", [from.trim()], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row("SELECT id, name FROM people WHERE name = ?1 COLLATE TR ORDER BY name = ?1 DESC", [from.trim()], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?
         .context("kişi bulunamadı")?;
     let dst: Option<String> = tx
-        .query_row("SELECT id FROM people WHERE name = ?1 COLLATE TR AND id <> ?2", [to, src.as_str()], |r| r.get(0))
+        .query_row("SELECT id FROM people WHERE name = ?1 COLLATE TR AND id <> ?2 ORDER BY name = ?1 DESC", [to, src.as_str()], |r| r.get(0))
         .optional()?;
     let kept = match dst {
         None => {
@@ -760,6 +761,19 @@ fn turkish_names_match_whatever_the_case() {
 }
 
 #[test]
+fn old_duplicate_names_pick_the_exact_spelling() {
+    let mut c = memory();
+    for (id, name) in [("p1", "irem"), ("p2", "İrem")] {
+        c.execute("INSERT INTO people (id, name, created_at, updated_at) VALUES (?1, ?2, 0, 0)", [id, name]).unwrap();
+    }
+    assert_eq!(person_id(&c, "İrem").unwrap(), "p2");
+    assert_eq!(person_id(&c, "irem").unwrap(), "p1");
+    rename_person(&mut c, "İrem", "İrem Kaya").unwrap();
+    let name: String = c.query_row("SELECT name FROM people WHERE id = 'p2'", [], |r| r.get(0)).unwrap();
+    assert_eq!(name, "İrem Kaya");
+}
+
+#[test]
 fn due_dates_are_real_days() {
     for ok in ["2026-12-31", "2028-02-29", "2000-02-29", " 2026-01-01 "] {
         assert!(valid_due(Some(ok)).is_some(), "{ok}");
@@ -824,7 +838,7 @@ pub fn save_notes(
         {
             Some(a) => tx
                 .query_row(
-                    "SELECT id FROM people WHERE name = ?1 COLLATE TR",
+                    "SELECT id FROM people WHERE name = ?1 COLLATE TR ORDER BY name = ?1 DESC",
                     [a],
                     |r| r.get(0),
                 )
@@ -881,7 +895,7 @@ pub fn edit_task(conn: &Connection, id: &str, text: &str) -> Result<()> {
 pub fn set_task_assignee(conn: &Connection, id: &str, name: Option<&str>) -> Result<()> {
     let name = name.map(str::trim).filter(|n| !n.is_empty());
     let person: Option<String> = match name {
-        Some(n) => conn.query_row("SELECT id FROM people WHERE name = ?1 COLLATE TR", [n], |r| r.get(0)).optional()?,
+        Some(n) => conn.query_row("SELECT id FROM people WHERE name = ?1 COLLATE TR ORDER BY name = ?1 DESC", [n], |r| r.get(0)).optional()?,
         None => None,
     };
     let changed = conn.execute(
