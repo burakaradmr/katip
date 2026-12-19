@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { CalendarPlusIcon, CheckSquareIcon } from "lucide-react";
+import { CalendarPlusIcon, CheckSquareIcon, SearchIcon } from "lucide-react";
 import { api, formatDate, TaskWithMeeting } from "@/api";
 import { cn } from "@/lib/utils";
 import { Card } from "@/components/ui/card";
@@ -8,7 +8,8 @@ import { Button } from "@/components/ui/button";
 import { DueDate } from "./DueDate";
 import { Assignee } from "./Assignee";
 import { invoke, isTauri } from "@/bridge";
-import { localDate } from "@/lib/text";
+import { Input } from "@/components/ui/input";
+import { hits, localDate } from "@/lib/text";
 import { tasksIcs } from "@/lib/ics";
 import { EmptyState, PageTitle, SELECT, SPRING, Toggle } from "@/components/app-ui";
 
@@ -28,7 +29,12 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
   const assignees = [...new Set(tasks.map((t) => t.assignee).filter((a): a is string => !!a))].sort((a, b) => a.localeCompare(b, "tr"));
   // A person with no tasks left (given away, or only done ones) falls back to everyone.
   const active = who === "-" || assignees.includes(who) ? who : "";
-  const shown = tasks.filter((t) => !active || (active === "-" ? !t.assignee : t.assignee === active));
+  const [query, setQuery] = useState("");
+  const shown = tasks.filter(
+    (t) =>
+      (!active || (active === "-" ? !t.assignee : t.assignee === active)) &&
+      (!query.trim() || [t.text, t.meeting_title, t.assignee].some((x) => x && hits(x, query).length)),
+  );
   // What is shown (so the person filter applies), open and with a deadline.
   const dated = shown.filter((t) => t.due && !t.done);
   const [saved, setSaved] = useState<string | null>(null);
@@ -71,10 +77,20 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
         }
       />
       {saved && <p className="-mt-2 text-xs break-all text-muted-foreground">{saved}</p>}
+      {tasks.length > 0 && (
+        <div className="relative">
+          <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input placeholder="Görevlerde ara: iş, toplantı ya da kişi" value={query} onChange={(e) => setQuery(e.target.value)} className="pl-8" aria-label="Görevlerde ara" />
+        </div>
+      )}
       {shown.length === 0 ? (
-        <EmptyState icon={<CheckSquareIcon />} title="Açık görev yok">
-          Toplantılardan çıkan görevler burada toplanır.
-        </EmptyState>
+        tasks.length > 0 ? (
+          <p className="py-6 text-center text-sm text-muted-foreground">Eşleşen görev yok.</p>
+        ) : (
+          <EmptyState icon={<CheckSquareIcon />} title="Açık görev yok">
+            Toplantılardan çıkan görevler burada toplanır.
+          </EmptyState>
+        )
       ) : (
         <Card className="gap-0 py-1 shadow-none dark:ring-0">
           <ul>
