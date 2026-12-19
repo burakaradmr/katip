@@ -96,11 +96,17 @@ export function SettingsView(props: { onSaved: () => void }) {
       {(isTauri || remote) && (
         <Section icon={<UserRoundIcon />} title="Hesap" delay={0}>
           <AccountPanel />
+          {status?.usage && <Usage u={status.usage} />}
         </Section>
       )}
 
-      <Section icon={<KeyRoundIcon />} title="Yazıya döküm" description="Deepgram nova-3. Anahtar yoksa demo transkript kullanılır." delay={0.02}>
-        <KeyField has={status?.deepgram_key} value={keys.deepgram} onChange={(v) => setKeys({ ...keys, deepgram: v })} onRemove={() => removeKey("deepgram")} />
+      <Section
+        icon={<KeyRoundIcon />}
+        title="Yazıya döküm"
+        description={status?.usage?.minutes_limit != null ? "Deepgram nova-3. Kendi anahtarını eklemezsen Katip'in anahtarı aylık sınırla kullanılır." : "Deepgram nova-3. Anahtar yoksa demo transkript kullanılır."}
+        delay={0.02}
+      >
+        <KeyField has={status?.deepgram_own ?? status?.deepgram_key} value={keys.deepgram} onChange={(v) => setKeys({ ...keys, deepgram: v })} onRemove={() => removeKey("deepgram")} />
         <Field label="Konuşma dili">
           <select className={SELECT} value={s.language} onChange={(e) => update({ language: e.target.value })}>
             {LANGS.map(([v, l]) => (
@@ -142,7 +148,7 @@ export function SettingsView(props: { onSaved: () => void }) {
         <AnimatePresence mode="wait" initial={false}>
           {remote || s.llm_mode === "api" ? (
             <motion.div key="api" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }}>
-              <KeyField has={status?.anthropic_key} value={keys.anthropic} onChange={(v) => setKeys({ ...keys, anthropic: v })} onRemove={() => removeKey("anthropic")} />
+              <KeyField has={status?.anthropic_own ?? status?.anthropic_key} value={keys.anthropic} onChange={(v) => setKeys({ ...keys, anthropic: v })} onRemove={() => removeKey("anthropic")} />
             </motion.div>
           ) : (
             <motion.div key="sub" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} className="flex items-center gap-3">
@@ -403,5 +409,34 @@ function ClaudeMcp({ remote }: { remote: boolean }) {
         </div>
       )}
     </Section>
+  );
+}
+
+/** "Bu ay": recording minutes and chat questions used on the server's own keys. */
+function Usage({ u }: { u: NonNullable<SetupStatus["usage"]> }) {
+  const rows: [string, number, number | null][] = [
+    ["Kayıt", u.minutes, u.minutes_limit],
+    ["Sohbet", u.chats, u.chats_limit],
+  ];
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border p-3 text-sm">
+      <span className="font-medium">Bu ayki kullanım</span>
+      {rows
+        .filter(([, , limit]) => limit !== null)
+        .map(([label, used, limit]) => (
+          <div key={label} className="flex flex-col gap-1">
+            <div className="flex justify-between text-muted-foreground">
+              <span>{label}</span>
+              <span className={cn(used >= limit! && "font-medium text-destructive")}>
+                {used} / {limit} {label === "Kayıt" ? "dk" : "soru"}
+              </span>
+            </div>
+            <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+              <div className={cn("h-full rounded-full", used >= limit! ? "bg-destructive" : "bg-foreground/60")} style={{ width: `${Math.min(100, (used / Math.max(1, limit!)) * 100)}%` }} />
+            </div>
+          </div>
+        ))}
+      <span className="text-xs text-muted-foreground">Her ayın başında yenilenir. Kendi anahtarını eklersen o hizmet için sınır kalkar.</span>
+    </div>
   );
 }

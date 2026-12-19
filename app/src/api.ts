@@ -85,6 +85,11 @@ export interface SetupStatus {
   deepgram_key: boolean;
   anthropic_key: boolean;
   llm_mode: string;
+  /** Server only: the account's own keys (the *_key fields are true on the server's keys too). */
+  deepgram_own?: boolean;
+  anthropic_own?: boolean;
+  /** Server only: this month's allowance when the account runs on the server's own keys. */
+  usage?: { minutes: number; minutes_limit: number | null; chats: number; chats_limit: number | null } | null;
 }
 
 export interface Device {

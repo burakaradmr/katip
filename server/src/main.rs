@@ -56,15 +56,21 @@ pub struct User {
 impl User {
     /// The user's own key, else the server's (env).
     pub fn key(&self, provider: &str) -> Option<String> {
+        self.own_key(provider).or_else(|| server_key(provider))
+    }
+
+    fn own_key(&self, provider: &str) -> Option<String> {
         let keys: Value = std::fs::read_to_string(self.dir.join("keys.json"))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        keys[provider]
-            .as_str()
-            .filter(|k| !k.is_empty())
-            .map(String::from)
-            .or_else(|| std::env::var(format!("{}_API_KEY", provider.to_uppercase())).ok().filter(|k| !k.is_empty()))
+        keys[provider].as_str().filter(|k| !k.is_empty()).map(String::from)
+    }
+
+    /// Whether this account spends the server's own key for the provider, and so has a monthly
+    /// allowance for it (accounts::usage).
+    pub fn on_server_key(&self, provider: &str) -> bool {
+        self.own_key(provider).is_none() && server_key(provider).is_some()
     }
 
     pub fn llm_mode(&self) -> llm::Mode {
@@ -74,6 +80,10 @@ impl User {
             None => llm::Mode::Demo,
         }
     }
+}
+
+fn server_key(provider: &str) -> Option<String> {
+    std::env::var(format!("{}_API_KEY", provider.to_uppercase())).ok().filter(|k| !k.is_empty())
 }
 
 #[derive(Clone, Serialize)]
@@ -563,9 +573,40 @@ async fn process(srv: Srv, user: Arc<User>, id: String) {
         notify: &notify,
         match_voices,
     };
+    let charged = match charge_transcript(&srv, &user, &id) {
+        Ok(ms) => ms,
+        Err(e) => {
+            let _ = db::set_status(&user.db.lock().unwrap(), &id, "failed", Some(&format!("{e:#}")));
+            notify();
+            return;
+        }
+    };
     if let Err(e) = stages::run(&cx, &id).await {
         eprintln!("[{}] {id}: {e:#}", user.id);
     }
+    let transcribed = db::stage_status(&user.db.lock().unwrap(), &id, "transcript").is_ok_and(|s| s == "done");
+    if charged > 0 && !transcribed {
+        let _ = accounts::refund_audio(&srv.accounts.lock().unwrap(), &user.id, charged);
+    }
+}
+
+/// A transcript on the server's Deepgram key counts against the month's minutes; one that does
+/// not fit is refused before any audio is sent. Returns the milliseconds charged.
+fn charge_transcript(srv: &Server, user: &User, id: &str) -> anyhow::Result<i64> {
+    if !user.on_server_key("deepgram") {
+        return Ok(0);
+    }
+    let path = {
+        let conn = user.db.lock().unwrap();
+        if matches!(db::stage_status(&conn, id, "transcript")?.as_str(), "done" | "skipped") {
+            return Ok(0);
+        }
+        db::audio_path(&conn, id)?.filter(|p| !p.is_empty())
+    };
+    // No audio: the transcript stage itself says so.
+    let Some(ms) = path.and_then(|p| wav_duration_ms(std::path::Path::new(&p))) else { return Ok(0) };
+    accounts::charge_audio(&srv.accounts.lock().unwrap(), &user.id, ms)?;
+    Ok(ms)
 }
 
 /// After a restart: queue every meeting that did not finish.
@@ -634,6 +675,17 @@ fn router(srv: Srv, web: &std::path::Path) -> Router {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let data = PathBuf::from(std::env::var("KATIP_DATA").unwrap_or_else(|_| "data".into()));
+    // `katip-server limits <email> <minutes> <questions>`: an account's own monthly allowance.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("limits") {
+        let [_, _, email, minutes, chats] = args.as_slice() else {
+            anyhow::bail!("kullanım: katip-server limits <e-posta> <dakika> <soru>");
+        };
+        let conn = accounts::open(&data.join("accounts.db"))?;
+        accounts::set_limits(&conn, email, minutes.parse()?, chats.parse()?)?;
+        println!("{email}: ayda {minutes} dk, {chats} soru");
+        return Ok(());
+    }
     let web = PathBuf::from(std::env::var("KATIP_WEB").unwrap_or_else(|_| "web".into()));
     let addr = std::env::var("KATIP_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let (srv, rx) = new_server(data, std::env::var("KATIP_INVITE").ok().filter(|s| !s.trim().is_empty()))?;

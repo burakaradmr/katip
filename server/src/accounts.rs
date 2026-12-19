@@ -23,7 +23,18 @@ pub fn open(path: &std::path::Path) -> Result<Connection> {
            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
            meeting_id TEXT NOT NULL,
            created_at INTEGER NOT NULL,
-           UNIQUE (user_id, meeting_id));",
+           UNIQUE (user_id, meeting_id));
+         -- Monthly allowance on the server's own API keys (see charge_audio).
+         CREATE TABLE IF NOT EXISTS usage (
+           user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+           month TEXT NOT NULL,
+           audio_ms INTEGER NOT NULL DEFAULT 0,
+           chats INTEGER NOT NULL DEFAULT 0,
+           PRIMARY KEY (user_id, month));
+         CREATE TABLE IF NOT EXISTS limits (
+           user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+           minutes INTEGER NOT NULL,
+           chats INTEGER NOT NULL);",
     )?;
     // 'app': the app's own sign-in; 'mcp': a key for Claude, good only at /api/mcp;
     // 'media': a key for <audio> URLs, good only at /api/audio and for MEDIA_TTL.
@@ -175,6 +186,104 @@ pub fn shared(conn: &Connection, token: &str) -> Result<Option<(String, String)>
         .optional()?)
 }
 
+// Quota: an account that uses the server's own Deepgram or Claude key (no key of its own) has a
+// monthly allowance of transcribed minutes and chat questions. The month is the server's local
+// calendar month (TZ in the image).
+const MONTH: &str = "strftime('%Y-%m', 'now', 'localtime')";
+
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct Usage {
+    pub audio_ms: i64,
+    pub chats: i64,
+    pub minutes_limit: i64,
+    pub chats_limit: i64,
+}
+
+fn env_limit(var: &str, default: i64) -> i64 {
+    std::env::var(var).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+}
+
+/// This month's use and the account's limits: its own (set with `katip-server limits`), else
+/// KATIP_FREE_MINUTES / KATIP_FREE_CHATS, else 60 minutes and 100 questions.
+pub fn usage(conn: &Connection, user_id: &str) -> Result<Usage> {
+    let (audio_ms, chats) = conn
+        .query_row(&format!("SELECT audio_ms, chats FROM usage WHERE user_id = ?1 AND month = {MONTH}"), [user_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?
+        .unwrap_or((0, 0));
+    let own: Option<(i64, i64)> =
+        conn.query_row("SELECT minutes, chats FROM limits WHERE user_id = ?1", [user_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let (minutes_limit, chats_limit) = own.unwrap_or_else(|| (env_limit("KATIP_FREE_MINUTES", 60), env_limit("KATIP_FREE_CHATS", 100)));
+    Ok(Usage { audio_ms, chats, minutes_limit, chats_limit })
+}
+
+fn add_usage(conn: &Connection, user_id: &str, audio_ms: i64, chats: i64) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT INTO usage (user_id, month, audio_ms, chats) VALUES (?1, {MONTH}, max(?2, 0), ?3)
+             ON CONFLICT (user_id, month) DO UPDATE SET audio_ms = max(audio_ms + ?2, 0), chats = chats + ?3"
+        ),
+        params![user_id, audio_ms, chats],
+    )?;
+    Ok(())
+}
+
+fn whole_minutes(ms: i64) -> i64 {
+    (ms + 59_999) / 60_000
+}
+
+/// Counts a recording against the month's minutes, or refuses it whole when it does not fit
+/// (it is then never sent to Deepgram).
+pub fn charge_audio(conn: &Connection, user_id: &str, ms: i64) -> Result<()> {
+    let u = usage(conn, user_id)?;
+    let left = u.minutes_limit * 60_000 - u.audio_ms;
+    ensure!(
+        ms <= left,
+        "Bu ayki kayıt hakkın yetmiyor: bu kayıt {} dk, kalan {} dk (aylık {} dk). Ayarlar'dan kendi Deepgram anahtarını ekleyebilir ya da ay başını bekleyebilirsin.",
+        whole_minutes(ms),
+        left.max(0) / 60_000,
+        u.minutes_limit
+    );
+    add_usage(conn, user_id, ms, 0)
+}
+
+/// Gives back a charge whose transcript did not come (Deepgram failed or was unreachable).
+pub fn refund_audio(conn: &Connection, user_id: &str, ms: i64) -> Result<()> {
+    add_usage(conn, user_id, -ms, 0)
+}
+
+/// Whether any recording time is left this month.
+pub fn minutes_left(conn: &Connection, user_id: &str) -> Result<bool> {
+    let u = usage(conn, user_id)?;
+    Ok(u.audio_ms < u.minutes_limit * 60_000)
+}
+
+pub fn charge_chat(conn: &Connection, user_id: &str) -> Result<()> {
+    let u = usage(conn, user_id)?;
+    ensure!(
+        u.chats < u.chats_limit,
+        "Bu ayki {} soruluk sohbet hakkın doldu. Ayarlar'dan kendi Claude anahtarını ekleyebilir ya da ay başını bekleyebilirsin.",
+        u.chats_limit
+    );
+    add_usage(conn, user_id, 0, 1)
+}
+
+/// Gives back a question Claude did not answer.
+pub fn refund_chat(conn: &Connection, user_id: &str) -> Result<()> {
+    add_usage(conn, user_id, 0, -1)
+}
+
+/// An account's own monthly limits (a paid plan), by email.
+pub fn set_limits(conn: &Connection, email: &str, minutes: i64, chats: i64) -> Result<()> {
+    ensure!(minutes >= 0 && chats >= 0, "limitler eksi olamaz");
+    let n = conn.execute(
+        "INSERT INTO limits (user_id, minutes, chats) SELECT id, ?2, ?3 FROM users WHERE email = ?1
+         ON CONFLICT (user_id) DO UPDATE SET minutes = excluded.minutes, chats = excluded.chats",
+        params![email.trim(), minutes, chats],
+    )?;
+    ensure!(n == 1, "böyle bir hesap yok: {email}");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,5 +323,35 @@ mod tests {
         assert_eq!(set_shared(&conn, &id, "m1", false).unwrap(), None);
         assert!(shared(&conn, &s).unwrap().is_none());
         assert!(share_token(&conn, &id, "m1").unwrap().is_none());
+    }
+
+    #[test]
+    fn monthly_allowance() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(&dir.path().join("a.db")).unwrap();
+        let id = register(&conn, "q@x.local", "dogru-sifre").unwrap();
+        set_limits(&conn, "Q@x.local", 10, 2).unwrap();
+        assert!(set_limits(&conn, "yok@x.local", 1, 1).is_err());
+
+        charge_audio(&conn, &id, 6 * 60_000).unwrap();
+        let e = charge_audio(&conn, &id, 5 * 60_000).unwrap_err().to_string();
+        assert!(e.contains("bu kayıt 5 dk, kalan 4 dk"), "{e}");
+        assert_eq!(usage(&conn, &id).unwrap().audio_ms, 6 * 60_000, "a refused recording costs nothing");
+        charge_audio(&conn, &id, 4 * 60_000).unwrap();
+        assert!(!minutes_left(&conn, &id).unwrap());
+        refund_audio(&conn, &id, 4 * 60_000).unwrap();
+        assert!(minutes_left(&conn, &id).unwrap());
+
+        charge_chat(&conn, &id).unwrap();
+        refund_chat(&conn, &id).unwrap();
+        charge_chat(&conn, &id).unwrap();
+        charge_chat(&conn, &id).unwrap();
+        assert!(charge_chat(&conn, &id).is_err());
+        assert_eq!(usage(&conn, &id).unwrap(), Usage { audio_ms: 6 * 60_000, chats: 2, minutes_limit: 10, chats_limit: 2 });
+
+        // Last month's use does not count.
+        conn.execute("UPDATE usage SET month = '2000-01'", []).unwrap();
+        assert_eq!(usage(&conn, &id).unwrap().chats, 0);
+        open(&dir.path().join("a.db")).unwrap();
     }
 }

@@ -116,9 +116,12 @@ katip.ornek.com {
 | Ortam değişkeni | Ne işe yarar |
 |---|---|
 | `KATIP_INVITE` | Kayıt için gereken davet kodu. Boşsa yalnızca ilk hesap açılabilir. |
-| `DEEPGRAM_API_KEY`, `ANTHROPIC_API_KEY` | Kendi anahtarını girmemiş kullanıcılar için varsayılan anahtarlar. |
+| `DEEPGRAM_API_KEY`, `ANTHROPIC_API_KEY` | Kendi anahtarını girmemiş kullanıcılar için varsayılan anahtarlar. Bunları kullanan hesapların aylık bir hakkı olur (aşağıda). |
+| `KATIP_FREE_MINUTES`, `KATIP_FREE_CHATS` | Sunucunun anahtarlarıyla bir hesabın ayda yazıya dökülebilecek dakikası ve sorabileceği soru sayısı (varsayılan 60 ve 100). Hak dolunca kayıt ya da soru reddedilir; Ayarlar'da "Bu ayki kullanım" görünür. |
 | `TZ` | Toplantı tarihlerinin saat dilimi: "yarın", "cuma" gibi son tarihler ve sohbetteki "bugün" buna göre hesaplanır. İmajda varsayılanı `Europe/Istanbul`. |
 | `KATIP_DATA` | Veri klasörü (varsayılan `/data`): hesaplar, her kullanıcının veritabanı ve kayıtları. |
+
+Bir hesaba kendi aylık hakkını vermek için (ör. ücretli plan): `docker exec katip katip-server limits <e-posta> <dakika> <soru>`.
 
 Yedek almak için `data/` klasörünü kopyalaman yeterli.
 

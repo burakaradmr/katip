@@ -21,7 +21,7 @@ fn ok<T: Serialize>(v: T) -> Result<Response, ApiError> {
 pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Result<Response, ApiError> {
     // Async commands first: they must not hold the db lock across an await.
     if cmd == "chat_send" {
-        return ok(chat_send(user, a).await?);
+        return ok(chat_send(srv, user, a).await?);
     }
     // A panic while holding this lock must not lock the account out until a restart.
     user.db.clear_poison();
@@ -30,7 +30,20 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
         "setup_status" => ok(json!({
             "deepgram_key": user.key("deepgram").is_some(),
             "anthropic_key": user.key("anthropic").is_some(),
+            // The key fields show only the account's own keys, not the server's.
+            "deepgram_own": !user.on_server_key("deepgram") && user.key("deepgram").is_some(),
+            "anthropic_own": !user.on_server_key("anthropic") && user.key("anthropic").is_some(),
             "llm_mode": "api",
+            // This month's allowance, when the account runs on the server's own keys.
+            "usage": if user.on_server_key("deepgram") || user.on_server_key("anthropic") {
+                let u = crate::accounts::usage(&srv.accounts.lock().unwrap(), &user.id)?;
+                json!({
+                    "minutes": u.audio_ms / 60_000, "minutes_limit": user.on_server_key("deepgram").then_some(u.minutes_limit),
+                    "chats": u.chats, "chats_limit": user.on_server_key("anthropic").then_some(u.chats_limit),
+                })
+            } else {
+                Value::Null
+            },
         })),
         "set_api_key" => {
             let (provider, key): (String, String) = (arg(a, "provider")?, arg(a, "key")?);
@@ -233,6 +246,9 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
         }
         // A browser recording: the meeting exists (for live notes) before its audio is uploaded.
         "start_recording" => {
+            if user.on_server_key("deepgram") && !crate::accounts::minutes_left(&srv.accounts.lock().unwrap(), &user.id)? {
+                return Err(anyhow::anyhow!("Bu ayki kayıt hakkın doldu. Ayarlar'dan kendi Deepgram anahtarını ekleyebilir ya da ay başını bekleyebilirsin.").into());
+            }
             let source = if arg::<Option<String>>(a, "source")?.as_deref() == Some("online") { "online" } else { "in_person" };
             let id = db::new_id();
             db::create_meeting(&conn, &id, source, "")?;
@@ -245,10 +261,14 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
     }
 }
 
-async fn chat_send(user: &User, a: &Value) -> Result<String> {
+async fn chat_send(srv: &Server, user: &User, a: &Value) -> Result<String> {
     let text = arg::<String>(a, "text")?.trim().to_string();
     if text.is_empty() {
         bail!("mesaj boş");
+    }
+    let metered = user.on_server_key("anthropic");
+    if metered {
+        crate::accounts::charge_chat(&srv.accounts.lock().unwrap(), &user.id)?;
     }
     let settings = user.settings.lock().unwrap().clone();
     let (chat_id, system, history) = {
@@ -266,7 +286,15 @@ async fn chat_send(user: &User, a: &Value) -> Result<String> {
         (chat_id, llm::chat_system(&context, &settings.summary_language), history)
     };
     let effort = arg::<Option<String>>(a, "effort")?.unwrap_or_else(|| "low".into());
-    let answer = llm::chat(&user.llm_mode(), &system, &history, &effort).await.unwrap_or_else(|e| format!("⚠ {e:#}"));
+    let answer = match llm::chat(&user.llm_mode(), &system, &history, &effort).await {
+        Ok(a) => a,
+        Err(e) => {
+            if metered {
+                crate::accounts::refund_chat(&srv.accounts.lock().unwrap(), &user.id)?;
+            }
+            format!("⚠ {e:#}")
+        }
+    };
     db::add_chat_message(&user.db.lock().unwrap(), &chat_id, "assistant", &answer)?;
     Ok(chat_id)
 }
