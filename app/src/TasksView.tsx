@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { CheckSquareIcon } from "lucide-react";
+import { CalendarPlusIcon, CheckSquareIcon } from "lucide-react";
 import { api, formatDate, TaskWithMeeting } from "@/api";
 import { cn } from "@/lib/utils";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { DueDate } from "./DueDate";
 import { Assignee } from "./Assignee";
+import { invoke, isTauri } from "@/bridge";
+import { localDate } from "@/lib/text";
+import { tasksIcs } from "@/lib/ics";
 import { EmptyState, PageTitle, SELECT, SPRING, Toggle } from "@/components/app-ui";
 
 export function TasksView(props: { onOpenMeeting: (id: string) => void; onChanged: () => void }) {
@@ -26,6 +29,19 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
   // A person with no tasks left (given away, or only done ones) falls back to everyone.
   const active = who === "-" || assignees.includes(who) ? who : "";
   const shown = tasks.filter((t) => !active || (active === "-" ? !t.assignee : t.assignee === active));
+  // What is shown (so the person filter applies), open and with a deadline.
+  const dated = shown.filter((t) => t.due && !t.done);
+  const [saved, setSaved] = useState<string | null>(null);
+  async function exportIcs() {
+    const ics = tasksIcs(dated.map((t) => ({ id: t.id, text: t.text, due: t.due!, meeting: t.meeting_title, assignee: t.assignee })));
+    const name = `katip-gorevler-${localDate(new Date())}.ics`;
+    if (isTauri) return setSaved(`İndirildi: ${await invoke<string>("save_to_downloads", { name, contents: ics })}`);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([ics], { type: "text/calendar" }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
@@ -45,10 +61,16 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
                 <option value="-">Kimseye verilmemiş</option>
               </select>
             )}
+            {dated.length > 0 && (
+              <Button size="sm" variant="outline" onClick={() => exportIcs().catch((e) => setSaved(`Aktarılamadı: ${e}`))} title="Son tarihli görevler, takvim dosyası (.ics) olarak; Outlook, Google ve Apple Takvim açar">
+                <CalendarPlusIcon /> Takvime aktar
+              </Button>
+            )}
             <Toggle checked={showDone} onChange={setShowDone} label="Tamamlananları göster" />
           </div>
         }
       />
+      {saved && <p className="-mt-2 text-xs break-all text-muted-foreground">{saved}</p>}
       {shown.length === 0 ? (
         <EmptyState icon={<CheckSquareIcon />} title="Açık görev yok">
           Toplantılardan çıkan görevler burada toplanır.

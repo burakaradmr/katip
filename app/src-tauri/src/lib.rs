@@ -91,13 +91,14 @@ async fn check_claude_cli() -> CmdResult<String> {
 
 /// Only Katip's own export names: no Windows device names (CON, NUL), no paths, no other file types.
 fn export_name_ok(name: &str) -> bool {
-    let stem = name.strip_prefix("katip-").and_then(|n| n.strip_suffix(".json")).unwrap_or("");
+    let stem = name.strip_prefix("katip-").and_then(|n| n.strip_suffix(".json").or_else(|| n.strip_suffix(".ics"))).unwrap_or("");
     !stem.is_empty() && stem.len() <= 60 && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 #[test]
 fn export_names() {
     assert!(export_name_ok("katip-2026-12-18.json"));
+    assert!(export_name_ok("katip-gorevler-2026-12-19.ics"));
     for bad in ["CON.json", "katip-.json", "katip-../x.json", "katip-a.bat", "katip-a.json.", "../katip-a.json", "katip-a b.json"] {
         assert!(!export_name_ok(bad), "{bad}");
     }
