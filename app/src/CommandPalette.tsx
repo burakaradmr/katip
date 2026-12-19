@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "radix-ui";
 import { CalendarRangeIcon, CheckSquareIcon, ContactRoundIcon, LayoutDashboardIcon, LayoutTemplateIcon, MicIcon, SearchIcon, SettingsIcon, SparklesIcon, UploadIcon, UsersIcon } from "lucide-react";
-import { api, formatDate, MeetingRow } from "@/api";
+import { api, formatDate, MeetingRow, TaskWithMeeting } from "@/api";
 import { WEEK_QUESTION } from "./ChatPanel";
 import { cn } from "@/lib/utils";
 import { Kbd } from "@/components/ui/kbd";
@@ -15,6 +15,8 @@ export function CommandPalette(props: {
   recording: boolean;
   onNavigate: (kind: "overview" | "chat" | "tasks" | "people" | "templates" | "settings") => void;
   onOpenMeeting: (id: string, find?: string) => void;
+  /** A task's meeting, on its Tasks tab. */
+  onOpenTask: (meetingId: string) => void;
   onAsk: (question: string) => void;
   onStart: (source: "online" | "in_person") => void;
   onImport: () => void;
@@ -22,6 +24,10 @@ export function CommandPalette(props: {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [meetings, setMeetings] = useState<MeetingRow[]>([]);
+  const [tasks, setTasks] = useState<TaskWithMeeting[]>([]);
+  useEffect(() => {
+    if (open) api.allTasks(false).then(setTasks, () => setTasks([]));
+  }, [open]);
   const [sel, setSel] = useState(0);
   const list = useRef<HTMLDivElement>(null);
 
@@ -79,8 +85,22 @@ export function CommandPalette(props: {
       icon: <SearchIcon />,
       run: go(() => props.onOpenMeeting(m.id, query.trim() || undefined)),
     }));
-    return [...actions.filter((a) => !q || fold(a.title).includes(q)), ...found];
-  }, [meetings, query, props]);
+    // Open tasks whose text has the words typed (from two letters on).
+    const taskHits: Item[] =
+      q.length < 2
+        ? []
+        : tasks
+            .filter((t) => t.meeting_id && fold(t.text).includes(q))
+            .slice(0, 5)
+            .map((t) => ({
+              key: `t-${t.id}`,
+              title: t.text,
+              hint: t.meeting_title ?? undefined,
+              icon: <CheckSquareIcon />,
+              run: go(() => props.onOpenTask(t.meeting_id!)),
+            }));
+    return [...actions.filter((a) => !q || fold(a.title).includes(q)), ...found, ...taskHits];
+  }, [meetings, tasks, query, props]);
 
   useEffect(() => setSel(0), [query, open]);
   useEffect(() => {

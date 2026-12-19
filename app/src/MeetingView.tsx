@@ -50,6 +50,8 @@ const STAGES: { key: keyof MeetingDetail; label: string }[] = [
 export function MeetingView(props: {
   id: string;
   find?: string;
+  /** Open on this tab (e.g. Tasks, from a task found with Ctrl+K). */
+  tab?: "tasks";
   /** Open the transcript at this time (ms), e.g. from a chat citation. */
   at?: number;
   isRecording: boolean;
@@ -60,7 +62,10 @@ export function MeetingView(props: {
   const { id } = props;
   const [m, setM] = useState<MeetingDetail | null>(null);
   const [segments, setSegments] = useState<Segment[]>([]);
-  const [tab, setTab] = useState<Tab>(props.isRecording ? "scratchpad" : "summary");
+  const [tab, setTab] = useState<Tab>(props.tab ?? (props.isRecording ? "scratchpad" : "summary"));
+  useEffect(() => {
+    if (props.tab) setTab(props.tab);
+  }, [id, props.tab]);
   const [askDraft, setAskDraft] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ msg: string; fn: () => Promise<unknown> } | null>(null);

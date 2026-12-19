@@ -61,7 +61,7 @@ import { PeopleView } from "./PeopleView";
 
 export type View =
   | { kind: "overview" }
-  | { kind: "meeting"; id: string; find?: string; at?: number }
+  | { kind: "meeting"; id: string; find?: string; at?: number; tab?: "tasks" }
   | { kind: "chat"; draft?: string }
   | { kind: "tasks" }
   | { kind: "people" }
@@ -195,6 +195,7 @@ export default function App() {
         recording={!!recording}
         onNavigate={(kind) => setView({ kind } as View)}
         onOpenMeeting={(id, find) => setView({ kind: "meeting", id, find })}
+        onOpenTask={(id) => setView({ kind: "meeting", id, tab: "tasks" })}
         onAsk={(draft) => setView({ kind: "chat", draft })}
         onStart={start}
         onImport={() => document.getElementById("katip-import")?.click()}
@@ -413,6 +414,7 @@ export default function App() {
                   id={view.id}
                   find={view.find}
                   at={view.at}
+                  tab={view.tab}
                   isRecording={recording?.meeting_id === view.id}
                   onDelete={removeMeeting}
                   onChanged={refresh}
