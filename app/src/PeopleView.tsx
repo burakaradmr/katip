@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState, PageTitle } from "@/components/app-ui";
 import { DueDate } from "./DueDate";
+import { nameKey } from "@/lib/text";
 
 const Initial = ({ name }: { name: string }) => (
   <span className="grid size-8 shrink-0 place-items-center rounded-full bg-muted text-sm font-semibold">{name.slice(0, 1).toLocaleUpperCase("tr")}</span>
@@ -15,9 +16,20 @@ const Initial = ({ name }: { name: string }) => (
 export function PeopleView(props: { onOpenMeeting: (id: string) => void; onAsk: (question: string) => void; onChanged: () => void }) {
   const [people, setPeople] = useState<PersonRow[] | null>(null);
   const [sel, setSel] = useState<string | null>(null);
+  const load = () => api.peopleOverview().then(setPeople, () => setPeople([]));
   useEffect(() => {
-    api.peopleOverview().then(setPeople, () => setPeople([]));
+    load();
   }, [sel]);
+  // Names kept apart before Turkish case rules ("irem" and "İrem"): offer to make them one person.
+  const groups = new Map<string, PersonRow[]>();
+  for (const p of people ?? []) groups.set(nameKey(p.name), [...(groups.get(nameKey(p.name)) ?? []), p]);
+  const twins = [...groups.values()].filter((g) => g.length > 1);
+  async function merge(g: PersonRow[]) {
+    const [keep, ...rest] = [...g].sort((a, b) => b.meetings - a.meetings);
+    for (const p of rest) await api.renamePerson(p.name, keep.name).catch(() => {});
+    await load();
+    props.onChanged();
+  }
 
   if (sel)
     return (
@@ -33,6 +45,14 @@ export function PeopleView(props: { onOpenMeeting: (id: string) => void; onAsk: 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
       <PageTitle title="Kişiler" description="Toplantılarda isim verdiğin herkes." />
+      {twins.map((g) => (
+        <div key={nameKey(g[0].name)} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-4 py-2.5 text-sm">
+          <span className="min-w-0 flex-1">{g.map((p) => `“${p.name}”`).join(", ")} aynı kişi gibi görünüyor.</span>
+          <Button size="sm" variant="outline" onClick={() => merge(g)}>
+            Birleştir
+          </Button>
+        </div>
+      ))}
       {people && people.length === 0 ? (
         <EmptyState icon={<ContactRoundIcon />} title="Henüz kimse yok">
           Bir toplantıda konuşmacıya isim verince burada görünür.
