@@ -6,7 +6,12 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::json;
 
-pub const MODEL: &str = "claude-opus-5-5";
+/// Notes: in a Turkish test (tasks, owners, dates, speaker names, chapters) Haiku matched Opus
+/// at about 1/30 of the price.
+pub const NOTES_MODEL: &str = "claude-haiku-5-5";
+/// Haiku has no server-side fallback: a refusal or unusable reply is written again with this.
+pub const NOTES_FALLBACK_MODEL: &str = "claude-sonnet-5-5";
+pub const CHAT_MODEL: &str = "claude-sonnet-5-5";
 
 pub enum Mode {
     Api(String),
@@ -172,10 +177,20 @@ pub fn notes_prompt(
 pub async fn write_notes(mode: &Mode, prompt: &str) -> Result<Notes> {
     // The transcript is never empty here, yet a rare reply comes back with every field empty
     // (seen once in testing). Saved as is, the meeting looks done with no notes; one more try fills it.
-    for _ in 0..2 {
+    for attempt in 0..2 {
         let notes = match mode {
             Mode::Demo => demo_notes(),
-            Mode::Api(key) => api_notes(key, prompt).await?,
+            Mode::Api(key) => {
+                let model = if attempt == 0 { NOTES_MODEL } else { NOTES_FALLBACK_MODEL };
+                match api_notes(key, prompt, model).await {
+                    Ok(n) => n,
+                    Err(e) if attempt == 0 => {
+                        eprintln!("{model} notları yazamadı, {NOTES_FALLBACK_MODEL} deneniyor: {e:#}");
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
             Mode::Subscription => cli_notes(prompt).await?,
         };
         if !notes.summary_md.trim().is_empty() {
@@ -185,21 +200,27 @@ pub async fn write_notes(mode: &Mode, prompt: &str) -> Result<Notes> {
     bail!("Claude boş not döndürdü, notları yeniden yazdırmayı dene")
 }
 
-async fn api_notes(key: &str, prompt: &str) -> Result<Notes> {
-    let body = json!({
-        "model": MODEL,
+fn notes_body(model: &str, prompt: &str) -> serde_json::Value {
+    let mut body = json!({
+        "model": model,
         "max_tokens": 16000,
         "thinking": {"type": "adaptive"},
         "output_config": {"effort": "medium", "format": {"type": "json_schema", "schema": notes_schema()}},
-        "fallbacks": "default",
         "messages": [{"role": "user", "content": prompt}]
     });
+    if model != NOTES_MODEL {
+        body["fallbacks"] = json!("default"); // Haiku 5.5 rejects it; write_notes falls back instead
+    }
+    body
+}
+
+async fn api_notes(key: &str, prompt: &str, model: &str) -> Result<Notes> {
     let resp = reqwest::Client::new()
         .post("https://api.anthropic.com/v1/messages")
         .header("x-api-key", key)
         .header("anthropic-version", "2026-10-21")
         .header("anthropic-beta", "server-side-fallback-2026-07-01")
-        .json(&body)
+        .json(&notes_body(model, prompt))
         .timeout(std::time::Duration::from_secs(600))
         .send()
         .await
@@ -328,7 +349,7 @@ pub async fn chat(mode: &Mode, system: &str, history: &[(String, String)], effor
         Mode::Api(key) => {
             let messages: Vec<_> = history.iter().map(|(r, t)| json!({"role": r, "content": t})).collect();
             let body = json!({
-                "model": MODEL,
+                "model": CHAT_MODEL,
                 "max_tokens": 16000,
                 "thinking": {"type": "adaptive"},
                 "output_config": {"effort": effort},
@@ -455,6 +476,13 @@ mod tests {
         let p = notes_prompt("[00:00] Sen: selam\n", "", Some(&t), "tr", &["Sen".into()], "2026-12-17, Thursday");
         assert!(p.contains("- Müşteri: kim, ne istiyor"));
         assert!(p.contains("<transcript>\n[00:00] Sen: selam"));
+    }
+
+    #[test]
+    fn haiku_notes_go_without_server_fallback() {
+        assert!(notes_body(NOTES_MODEL, "p").get("fallbacks").is_none());
+        assert_eq!(notes_body(NOTES_FALLBACK_MODEL, "p")["fallbacks"], "default");
+        assert_eq!(notes_body(NOTES_MODEL, "p")["model"], "claude-haiku-5-5");
     }
 
     #[tokio::test]
