@@ -17,6 +17,7 @@ import {
   UsersIcon,
   Link2Icon,
   Link2OffIcon,
+  MailIcon,
   XIcon,
 } from "lucide-react";
 import { api, formatClock, formatDate, MeetingDetail, Segment, Speaker, Tag, Template } from "@/api";
@@ -34,6 +35,9 @@ import { Assignee } from "./Assignee";
 import { hits } from "@/lib/text";
 
 type Tab = "summary" | "transcript" | "tasks" | "scratchpad" | "ask";
+
+const FOLLOW_UP =
+  "Katılımcılara gönderilecek kısa bir takip e-postası yaz: konu satırı, alınan kararlar, kim neyi ne zamana kadar yapacak, sonraki adım. Samimi ama işini bilen bir dille. Bu metin doğrudan gönderilecek: zaman ya da kaynak etiketi ekleme.";
 
 const STAGES: { key: keyof MeetingDetail; label: string }[] = [
   { key: "transcript_status", label: "Yazıya döküm" },
@@ -56,6 +60,7 @@ export function MeetingView(props: {
   const [m, setM] = useState<MeetingDetail | null>(null);
   const [segments, setSegments] = useState<Segment[]>([]);
   const [tab, setTab] = useState<Tab>(props.isRecording ? "scratchpad" : "summary");
+  const [askDraft, setAskDraft] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ msg: string; fn: () => Promise<unknown> } | null>(null);
   const wasRecording = useRef(props.isRecording);
@@ -151,6 +156,19 @@ export function MeetingView(props: {
             ))}
           {m.status === "ready" && <FindReplace onRun={(f, r, v) => run(() => api.replaceInMeeting(id, f, r, v))} />}
           {m.status === "ready" && <ExportButton m={m} segments={segments} />}
+          {m.status === "ready" && (
+            <Button
+              size="sm"
+              variant="ghost"
+              title="Toplantı sohbetinde hazır bir istek açar; göndermeden önce düzenleyebilirsin"
+              onClick={() => {
+                setAskDraft(FOLLOW_UP);
+                setTab("ask");
+              }}
+            >
+              <MailIcon /> Takip e-postası
+            </Button>
+          )}
           {m.status === "ready" && getAccount() && <ShareButton id={id} />}
           {m.status === "ready" && (
             <Button size="sm" variant="ghost" onClick={() => rewrite(() => api.rerun(id, "summary"))}>
@@ -268,7 +286,7 @@ export function MeetingView(props: {
           )}
           {tab === "scratchpad" && <Scratchpad initial={m.scratchpad_md} onSave={(v) => api.updateMeeting(id, "scratchpad_md", v)} />}
           {tab === "ask" && (
-            <ChatPanel meetingId={id} onCite={(mid, at) => mid === id && (at === undefined ? setTab("summary") : jumpTo(at))} />
+            <ChatPanel key={askDraft ?? ""} meetingId={id} draft={askDraft} onCite={(mid, at) => mid === id && (at === undefined ? setTab("summary") : jumpTo(at))} />
           )}
         </motion.section>
       </AnimatePresence>
