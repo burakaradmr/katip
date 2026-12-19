@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { daysUntil, dueLabel, hits } from "./text.ts";
+import { dayGroup, daysUntil, dueLabel, hits } from "./text.ts";
 
 test("hits: case-insensitive the Turkish way, indices into the original text", () => {
   assert.deepEqual(hits("Kurşun hafif kaldı. kurşun", "KURŞUN"), [
@@ -22,4 +22,19 @@ test("daysUntil and dueLabel count calendar days from today", () => {
   assert.equal(dueLabel("2026-12-18", today), "Yarın");
   assert.equal(dueLabel("2026-12-22", today), "Salı");
   assert.match(dueLabel("2026-12-15", today), /^Gecikti · 15 Ara/);
+});
+
+test("dayGroup: today, yesterday, this week from Monday, then months", () => {
+  const now = new Date(2026, 11, 19, 3, 0); // Saturday 19 Dec, 03:00
+  const at = (m: number, d: number, h = 12, y = 2026) => new Date(y, m, d, h).getTime();
+  assert.equal(dayGroup(at(11, 19, 1), now), "Bugün");
+  assert.equal(dayGroup(at(11, 18, 23), now), "Dün");
+  assert.equal(dayGroup(at(11, 14), now), "Bu hafta"); // Monday
+  assert.equal(dayGroup(at(11, 13), now), "Aralık"); // Sunday before
+  assert.equal(dayGroup(at(10, 30), now), "Kasım");
+  assert.equal(dayGroup(at(11, 30, 12, 2025), now), "Aralık 2025");
+  // On a Monday only today and yesterday (Sunday, last week) are close.
+  const monday = new Date(2026, 11, 14, 9);
+  assert.equal(dayGroup(at(11, 13), monday), "Dün");
+  assert.equal(dayGroup(at(11, 12), monday), "Aralık");
 });

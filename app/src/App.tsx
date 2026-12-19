@@ -49,6 +49,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SPRING, StatusDot, Toast } from "@/components/app-ui";
 import { Marked, MeetingView } from "./MeetingView";
+import { dayGroup } from "@/lib/text";
 import { SettingsView } from "./SettingsView";
 import { ChatPanel } from "./ChatPanel";
 import { TasksView } from "./TasksView";
@@ -292,7 +293,15 @@ export default function App() {
             )}
             <SidebarMenu className="mt-2 min-h-0 overflow-y-auto">
               <AnimatePresence initial={false}>
-                {shown.map((m) => (
+                {shown.flatMap((m, i) => [
+                  // A heading where the day group changes: "Bugün", "Dün", "Bu hafta", months.
+                  ...(i === 0 || dayGroup(shown[i - 1].started_at) !== dayGroup(m.started_at)
+                    ? [
+                        <motion.li key={`g-${dayGroup(m.started_at)}`} layout className="list-none px-2 pt-2 pb-0.5 text-[11px] font-medium text-muted-foreground first:pt-0">
+                          {dayGroup(m.started_at)}
+                        </motion.li>,
+                      ]
+                    : []),
                   <motion.li
                     key={m.id}
                     layout
@@ -322,8 +331,8 @@ export default function App() {
                         )}
                       </div>
                     </SidebarMenuButton>
-                  </motion.li>
-                ))}
+                  </motion.li>,
+                ])}
               </AnimatePresence>
               {shown.length === 0 && (
                 <p className="px-2 py-3 text-xs text-muted-foreground">{query || tagFilter ? "Sonuç yok." : "Henüz toplantı yok."}</p>

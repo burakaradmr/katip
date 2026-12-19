@@ -32,3 +32,17 @@ export function dueLabel(due: string, today = new Date()) {
   if (n < 7) return DAYS[date.getDay()];
   return short;
 }
+
+const MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
+
+/** Sidebar heading for a meeting's date: "Bugün", "Dün", "Bu hafta" (weeks start on Monday),
+ * else the month, with the year when it is not this one. */
+export function dayGroup(ms: number, now = new Date()) {
+  const d = new Date(ms);
+  const day = (x: Date) => Date.UTC(x.getFullYear(), x.getMonth(), x.getDate()) / 86_400_000;
+  const ago = day(now) - day(d);
+  if (ago <= 0) return "Bugün";
+  if (ago === 1) return "Dün";
+  if (ago < ((now.getDay() + 6) % 7) + 1) return "Bu hafta"; // days since Monday, today included
+  return d.getFullYear() === now.getFullYear() ? MONTHS[d.getMonth()] : `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+}
