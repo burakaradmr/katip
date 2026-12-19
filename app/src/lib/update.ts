@@ -1,8 +1,4 @@
-// The desktop app learns of a newer release (once a day) and links to its download page.
-// The web app needs none: the server always serves its current version.
-
-const REPO = "https://github.com/perseusdredd/katip/";
-const LATEST = "https://api.github.com/repos/perseusdredd/katip/releases/latest";
+// Versions and "Yenilikler": what changed since the version this browser or app last showed.
 
 /** Whether version `a` ("0.1.10", "v0.1.10") is newer than `b`. */
 export function newer(a: string, b: string): boolean {
@@ -12,20 +8,25 @@ export function newer(a: string, b: string): boolean {
   return false;
 }
 
-export interface Release {
+export interface Notes {
   version: string;
-  url: string;
+  md: string;
 }
 
-/** The latest release when it is newer than `current`; only ever a page of this repo. */
-export function pickRelease(json: unknown, current: string): Release | null {
-  const j = json as { tag_name?: unknown; html_url?: unknown; draft?: boolean; prerelease?: boolean };
-  if (j.draft || j.prerelease || typeof j.tag_name !== "string" || typeof j.html_url !== "string") return null;
-  if (!j.html_url.startsWith(REPO) || !newer(j.tag_name, current)) return null;
-  return { version: j.tag_name.replace(/^v/, ""), url: j.html_url };
+/** CHANGELOG.md's "## 0.1.4" sections, in file order (newest first). */
+export function parseChangelog(md: string): Notes[] {
+  return md
+    .split(/^## /m)
+    .slice(1)
+    .map((s) => {
+      const nl = s.indexOf("\n");
+      return { version: s.slice(0, nl < 0 ? s.length : nl).trim(), md: nl < 0 ? "" : s.slice(nl + 1).trim() };
+    })
+    .filter((n) => n.md);
 }
 
-export async function latestRelease(current: string): Promise<Release | null> {
-  const r = await fetch(LATEST, { headers: { Accept: "application/vnd.github+json" } });
-  return r.ok ? pickRelease(await r.json(), current) : null;
+/** The sections to show someone who last saw `seen` and now runs `current`; with no `seen`
+ * (first time this is asked), only `current`'s own. */
+export function whatsNew(all: Notes[], seen: string | null, current: string): Notes[] {
+  return all.filter((n) => !newer(n.version, current) && (seen ? newer(n.version, seen) : n.version === current));
 }

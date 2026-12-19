@@ -11,6 +11,8 @@
     "core:default",
     "opener:default",
     "core:webview:allow-print",
+    "updater:default",
+    "process:allow-restart",
     "core:window:allow-start-dragging",
     "core:window:allow-close",
     "core:window:allow-minimize",

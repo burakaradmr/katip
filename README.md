@@ -135,7 +135,9 @@ npx tauri build    # kurulum dosyası
 
 Testler: `cargo test` (`app/src-tauri` ve `server` içinde).
 
-Bir `v*` etiketi push'landığında GitHub Actions, Windows ve macOS kurulumlarını derleyip o sürüme ekler.
+Bir `v*` etiketi push'landığında GitHub Actions, Windows ve macOS kurulumlarını derleyip o sürüme ekler. Sürüm notları ve uygulamadaki "Yenilikler" penceresi `app/CHANGELOG.md`'deki `## <sürüm>` bölümünden gelir; uygulama içi güncellemenin okuduğu `latest.json` da sürüme eklenir.
+
+`npx tauri build`, güncelleme paketlerini imzalamak için `TAURI_SIGNING_PRIVATE_KEY` (ve `_PASSWORD`) ister. Anahtarın yoksa `--config '{"bundle":{"createUpdaterArtifacts":false}}'` ile derle.
 
 ## Proje yapısı
 

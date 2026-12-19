@@ -16,7 +16,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --title "Katip $GITHUB_REF_NAME" --generate-notes
+      # Notes: that version's section of app/CHANGELOG.md, the same text the app shows as "Yenilikler".
+      - run: |
+          awk -v v="${GITHUB_REF_NAME#v}" '/^## /{p = ($2 == v); next} p' app/CHANGELOG.md > notes.md
+          gh release view "$GITHUB_REF_NAME" || if [ -s notes.md ]; then
+            gh release create "$GITHUB_REF_NAME" --title "Katip $GITHUB_REF_NAME" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" --title "Katip $GITHUB_REF_NAME" --generate-notes
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -55,6 +62,9 @@ jobs:
         env:
           # Server prefilled in the desktop sign-in form; a repo variable, so no address lives in the code.
           VITE_KATIP_SERVER: ${{ vars.KATIP_SERVER }}
+          # Signs the update packages (.sig) the in-app updater checks against tauri.conf.json's pubkey.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       - uses: actions/upload-artifact@v4
         with:
           name: Katip-${{ runner.os }}
@@ -66,7 +76,36 @@ jobs:
         shell: bash
         run: |
           # find, not globstar: macOS ships bash 3.2.
-          find app/src-tauri/target -path '*/bundle/*' \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' \) -print0 \
+          find app/src-tauri/target -path '*/bundle/*' \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.sig' \) -print0 \
             | xargs -0 gh release upload "$GITHUB_REF_NAME" --clobber
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # latest.json: what the in-app updater reads (releases/latest/download/latest.json).
+  updater:
+    needs: build
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          gh release download "$GITHUB_REF_NAME" -p '*.sig' -D sig
+          awk -v v="$v" '/^## /{p = ($2 == v); next} p' app/CHANGELOG.md > notes.md
+          plat='{}'
+          # A platform whose build failed is left out; the others still update.
+          add() { [ -f "sig/$2.sig" ] && plat=$(jq -c --arg k "$1" --arg s "$(cat "sig/$2.sig")" --arg u "$url/$2" '. + {($k): {signature: $s, url: $u}}' <<<"$plat") || true; }
+          add windows-x86_64 "Katip_${v}_x64-setup.exe"
+          add windows-x86_64-nsis "Katip_${v}_x64-setup.exe"
+          add windows-x86_64-msi "Katip_${v}_x64_en-US.msi"
+          add darwin-aarch64 Katip.app.tar.gz
+          add darwin-x86_64 Katip.app.tar.gz
+          [ "$plat" != '{}' ] || { echo "no signed update packages"; exit 1; }
+          jq -n --arg v "$v" --arg n "$(sed 's/^[[:space:]]*//;/./,$!d' notes.md)" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson p "$plat" \
+            '{version: $v, notes: $n, pub_date: $d, platforms: $p}' > latest.json
+          cat latest.json
+          gh release upload "$GITHUB_REF_NAME" latest.json --clobber

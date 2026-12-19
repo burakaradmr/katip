@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { getAccount, importAudio, isTauri, listen } from "@/bridge";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { latestRelease, type Release } from "@/lib/update";
+import { UpdateNote, WhatsNew } from "./Updates";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   CheckSquareIcon,
@@ -344,7 +342,7 @@ export default function App() {
 
         <SidebarFooter>
           <SidebarMenu>
-            {isTauri && <UpdateNote />}
+            {isTauri && <UpdateNote recording={!!recording} />}
             {isTauri && !getAccount() && (
               <SidebarMenuItem>
                 <SidebarMenuButton tooltip="Giriş yap" onClick={() => setView({ kind: "settings" })}>
@@ -457,6 +455,7 @@ export default function App() {
         </div>
       )}
       <Toast message={error} onClose={() => setError(null)} />
+      <WhatsNew />
       <DropImport
         onImported={(id) => {
           setView({ kind: "meeting", id });
@@ -587,48 +586,6 @@ function DropImport(props: { onImported: (id: string) => void; onError: (e: stri
   );
 }
 
-const DISMISSED_UPDATE = "katip.update.dismissed";
-
-/** "Katip 0.1.3 çıktı": a newer desktop release, checked at start and once a day; closing it
- * hides that version for good. */
-function UpdateNote() {
-  const [rel, setRel] = useState<Release | null>(null);
-  useEffect(() => {
-    let stop = false;
-    const check = () =>
-      getVersion()
-        .then(latestRelease)
-        .then((r) => !stop && setRel(r && localStorage.getItem(DISMISSED_UPDATE) !== r.version ? r : null))
-        .catch(() => {}); // offline, or GitHub's rate limit: try again tomorrow
-    check();
-    const t = setInterval(check, 24 * 3600 * 1000);
-    return () => {
-      stop = true;
-      clearInterval(t);
-    };
-  }, []);
-  if (!rel) return null;
-  return (
-    <SidebarMenuItem className="group-data-[collapsible=icon]:hidden">
-      <div className="flex items-start gap-2 rounded-lg border bg-card px-2.5 py-2 text-xs">
-        <button className="flex-1 text-left" onClick={() => openUrl(rel.url)}>
-          <span className="font-medium">Katip {rel.version} çıktı</span>
-          <span className="block text-muted-foreground">İndirmek için tıkla</span>
-        </button>
-        <button
-          aria-label="Bu sürümü gösterme"
-          className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-          onClick={() => {
-            localStorage.setItem(DISMISSED_UPDATE, rel.version);
-            setRel(null);
-          }}
-        >
-          <XIcon className="size-3.5" />
-        </button>
-      </div>
-    </SidebarMenuItem>
-  );
-}
 
 /** "Ses dosyası yükle": a recording made elsewhere becomes a meeting, processed like one made
  * here. Opens the picker that DropImport keeps mounted (one import flow, one progress view). */
