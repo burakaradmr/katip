@@ -4,27 +4,50 @@ import { CheckSquareIcon } from "lucide-react";
 import { api, formatDate, TaskWithMeeting } from "@/api";
 import { cn } from "@/lib/utils";
 import { Card } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { EmptyState, PageTitle, SPRING, Toggle } from "@/components/app-ui";
 import { DueDate } from "./DueDate";
+import { Assignee } from "./Assignee";
+import { EmptyState, PageTitle, SELECT, SPRING, Toggle } from "@/components/app-ui";
 
 export function TasksView(props: { onOpenMeeting: (id: string) => void; onChanged: () => void }) {
   const [tasks, setTasks] = useState<TaskWithMeeting[]>([]);
   const [showDone, setShowDone] = useState(false);
+  const [people, setPeople] = useState<string[]>([]);
+  // "" everyone, "-" nobody yet, else that person.
+  const [who, setWho] = useState("");
   const load = () => api.allTasks(showDone).then(setTasks);
   useEffect(() => {
     load();
   }, [showDone]);
+  useEffect(() => {
+    api.listPeople().then(setPeople, () => {});
+  }, []);
+  const assignees = [...new Set(tasks.map((t) => t.assignee).filter((a): a is string => !!a))].sort((a, b) => a.localeCompare(b, "tr"));
+  const shown = tasks.filter((t) => !who || (who === "-" ? !t.assignee : t.assignee === who));
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
       <PageTitle
         title="Görevler"
         description="Tüm toplantılardan çıkan işler."
-        actions={<Toggle checked={showDone} onChange={setShowDone} label="Tamamlananları göster" />}
+        actions={
+          <div className="flex flex-wrap items-center gap-3">
+            {assignees.length > 0 && (
+              <select aria-label="Kimin görevleri" className={cn(SELECT, "h-8 w-auto")} value={who} onChange={(e) => setWho(e.target.value)}>
+                <option value="">Herkes</option>
+                {assignees.map((a) => (
+                  <option key={a} value={a}>
+                    {a}
+                  </option>
+                ))}
+                <option value="-">Kimseye verilmemiş</option>
+              </select>
+            )}
+            <Toggle checked={showDone} onChange={setShowDone} label="Tamamlananları göster" />
+          </div>
+        }
       />
-      {tasks.length === 0 ? (
+      {shown.length === 0 ? (
         <EmptyState icon={<CheckSquareIcon />} title="Açık görev yok">
           Toplantılardan çıkan görevler burada toplanır.
         </EmptyState>
@@ -32,7 +55,7 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
         <Card className="gap-0 py-1 shadow-none dark:ring-0">
           <ul>
             <AnimatePresence initial={false}>
-              {tasks.map((t, i) => (
+              {shown.map((t, i) => (
                 <motion.li
                   key={t.id}
                   layout
@@ -52,7 +75,7 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
                   {/* On a phone this wraps under the text, lined up with it (checkbox + gap). */}
                   <div className="ml-7 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 sm:ml-0">
                     <DueDate due={t.due} done={t.done} onChange={(due) => api.setTaskDue(t.id, due).then(load)} />
-                    {t.assignee && <Badge variant="outline">{t.assignee}</Badge>}
+                    <Assignee name={t.assignee} people={people} onChange={(name) => api.setTaskAssignee(t.id, name).then(load)} />
                     {t.meeting_id && (
                       <Button
                         variant="link"

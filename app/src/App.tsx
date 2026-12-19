@@ -247,13 +247,7 @@ export default function App() {
                       </TooltipTrigger>
                       <TooltipContent>Yüz yüze toplantı (sadece mikrofon)</TooltipContent>
                     </Tooltip>
-                    <ImportButton
-                      onImported={(id) => {
-                        setView({ kind: "meeting", id });
-                        refresh();
-                      }}
-                      onError={(e) => setError(e)}
-                    />
+                    <ImportButton />
                   </SidebarMenuItem>
                 </motion.div>
               )}
@@ -496,29 +490,37 @@ function DropImport(props: { onImported: (id: string) => void; onError: (e: stri
   const [progress, setProgress] = useState(0);
   const cb = useRef(props);
   cb.current = props;
+  // One import at a time; several files dropped or picked together go one after another.
+  const busy = useRef(false);
+  const run = useRef<(jobs: [string, () => Promise<string>][]) => Promise<void>>(async () => {});
+  run.current = async (jobs) => {
+    if (busy.current) return cb.current.onError("Önceki dosya hâlâ içe aktarılıyor; bitince yeniden dene.");
+    if (!jobs.length) return setState("idle");
+    busy.current = true;
+    setState("busy");
+    try {
+      for (const [name, job] of jobs) {
+        setProgress(0);
+        try {
+          cb.current.onImported(await job());
+        } catch (e) {
+          cb.current.onError(`${name} yüklenemedi: ${e}`);
+        }
+      }
+    } finally {
+      busy.current = false;
+      setState("idle");
+    }
+  };
   useEffect(() => {
     const show = (s: "idle" | "over") => setState((cur) => (cur === "busy" ? cur : s));
-    const run = async (name: string, job: () => Promise<string>) => {
-      setState("busy");
-      setProgress(0);
-      try {
-        cb.current.onImported(await job());
-      } catch (e) {
-        cb.current.onError(`${name} yüklenemedi: ${e}`);
-      } finally {
-        setState("idle");
-      }
-    };
     if (isTauri) {
       // The desktop gets paths, not files: Rust reads the file itself.
       const un = getCurrentWebview().onDragDropEvent((e) => {
         const p = e.payload;
         if (p.type === "enter" || p.type === "over") show("over");
         else if (p.type === "leave") show("idle");
-        else if (p.paths[0]) {
-          const path = p.paths[0];
-          run(path.split(/[\\/]/).pop() ?? path, () => api.importAudioPath(path));
-        } else show("idle");
+        else run.current(p.paths.map((path) => [path.split(/[\\/]/).pop() ?? path, () => api.importAudioPath(path)]));
       });
       return () => void un.then((f) => f());
     }
@@ -532,17 +534,32 @@ function DropImport(props: { onImported: (id: string) => void; onError: (e: stri
       if (!hasFiles(e)) return;
       e.preventDefault();
       depth = 0;
-      const f = e.dataTransfer?.files[0];
-      if (f) run(f.name, () => importAudio(f, setProgress));
-      else show("idle");
+      run.current([...(e.dataTransfer?.files ?? [])].map((f) => [f.name, () => importAudio(f, setProgress)]));
     };
     const on: [string, (e: DragEvent) => unknown][] = [["dragenter", enter], ["dragover", over], ["dragleave", leave], ["drop", drop]];
     on.forEach(([n, f]) => window.addEventListener(n, f as EventListener));
     return () => on.forEach(([n, f]) => window.removeEventListener(n, f as EventListener));
   }, []);
-  if (state === "idle") return null;
+  // Always mounted, so "Ses dosyası yükle" works from the palette too (also while recording, or
+  // on a phone where the sidebar is closed).
+  const picker = (
+    <input
+      id="katip-import"
+      type="file"
+      hidden
+      multiple
+      accept="audio/*,video/mp4,.m4a,.mp3,.wav,.flac,.ogg,.opus,.aac,.webm,.mp4,.mov"
+      onChange={(e) => {
+        const files = [...(e.target.files ?? [])];
+        e.target.value = ""; // the same file can be picked again after an error
+        run.current(files.map((f) => [f.name, () => importAudio(f, setProgress)]));
+      }}
+    />
+  );
+  if (state === "idle") return picker;
   return (
     <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-background/70 backdrop-blur-sm">
+      {picker}
       <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed bg-card px-10 py-8 text-center">
         {state === "over" ? <UploadIcon className="size-6" /> : <LoaderIcon className="size-6 animate-spin" />}
         <p className="font-medium">
@@ -597,51 +614,23 @@ function UpdateNote() {
   );
 }
 
-/** "Ses dosyası yükle": a recording made elsewhere becomes a meeting, processed like one made here. */
-function ImportButton(props: { onImported: (id: string) => void; onError: (e: string) => void }) {
-  const input = useRef<HTMLInputElement>(null);
-  const [progress, setProgress] = useState<number | null>(null);
+/** "Ses dosyası yükle": a recording made elsewhere becomes a meeting, processed like one made
+ * here. Opens the picker that DropImport keeps mounted (one import flow, one progress view). */
+function ImportButton() {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
-          aria-label={progress === null ? "Ses dosyası yükle" : "Yükleniyor"}
-          disabled={progress !== null}
-          onClick={() => input.current?.click()}
+          aria-label="Ses dosyası yükle"
+          onClick={() => document.getElementById("katip-import")?.click()}
           className="size-8 group-data-[collapsible=icon]:hidden"
           size="icon"
           variant="outline"
         >
-          {progress === null ? (
-            <UploadIcon />
-          ) : progress > 0 && progress < 1 ? (
-            <span className="font-mono text-[10px] tabular-nums">{Math.round(progress * 100)}</span>
-          ) : (
-            <LoaderIcon className="animate-spin" />
-          )}
+          <UploadIcon />
         </Button>
       </TooltipTrigger>
       <TooltipContent>Ses dosyası yükle (telefon kaydı, Zoom kaydı…)</TooltipContent>
-      <input
-        ref={input}
-        id="katip-import"
-        type="file"
-        hidden
-        accept="audio/*,video/mp4,.m4a,.mp3,.wav,.flac,.ogg,.opus,.aac,.webm,.mp4,.mov"
-        onChange={async (e) => {
-          const file = e.target.files?.[0];
-          e.target.value = ""; // the same file can be picked again after an error
-          if (!file) return;
-          setProgress(0);
-          try {
-            props.onImported(await importAudio(file, setProgress));
-          } catch (err) {
-            props.onError(`${file.name} yüklenemedi: ${err}`);
-          } finally {
-            setProgress(null);
-          }
-        }}
-      />
     </Tooltip>
   );
 }

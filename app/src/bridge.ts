@@ -73,8 +73,14 @@ export async function api<T>(path: string, init: RequestInit & { server?: string
 
 // Desktop recordings live in the local library until uploaded; their screens read it there.
 const localIds = new Set<string>();
-// Once uploaded it lives on the server (under the same id), so read it there.
-if (isTauri) tauriListen<{ from: string }>("meeting:uploaded", (e) => localIds.delete(e.payload.from));
+// Once uploaded it lives on the server (under the same id), so read it there. A short import can
+// upload before its command even returns, so uploads are remembered and not added back.
+const uploaded = new Set<string>();
+if (isTauri)
+  tauriListen<{ from: string }>("meeting:uploaded", (e) => {
+    uploaded.add(e.payload.from);
+    localIds.delete(e.payload.from);
+  });
 let recovering: Promise<void> | null = null;
 
 export async function invoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -83,7 +89,7 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
     const r = await tauriInvoke<T>(cmd, args);
     if (isTauri && remote() && (cmd === "start_recording" || cmd === "recording_state" || cmd === "import_audio_path")) {
       const id = cmd === "recording_state" ? (r as { meeting_id: string } | null)?.meeting_id : (r as string);
-      if (id) localIds.add(id);
+      if (id && !uploaded.has(id)) localIds.add(id);
     }
     return r;
   }

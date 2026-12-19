@@ -127,9 +127,12 @@ export const api = {
   getMeeting: (id: string) => invoke<MeetingDetail | null>("get_meeting", { id }).then((d) => d && { ...d, chapters: d.chapters ?? [] }),
   getTranscript: (id: string) => invoke<Segment[]>("get_transcript", { id }),
   getSpeakerClip: (speakerId: string) => invoke<ArrayBuffer>("get_speaker_clip", { speakerId }),
+  /** Who a task is for; null or "" clears it. */
+  setTaskAssignee: (id: string, name: string | null) => invoke<void>("set_task_assignee", { id, name }),
   nameSpeaker: (speakerId: string, name: string) => invoke<void>("name_speaker", { speakerId, name }),
   /** A line said by someone else; `speakerId` null: a new speaker. Returns the line's speaker. */
-  setSegmentSpeaker: (segmentId: number, speakerId: string | null) => invoke<string>("set_segment_speaker", { segmentId, speakerId }),
+  setSegmentSpeaker: (meetingId: string, segmentId: number, speakerId: string | null) =>
+    invoke<string>("set_segment_speaker", { meetingId, segmentId, speakerId }),
   listPeople: () => invoke<string[]>("list_people"),
   peopleOverview: () => invoke<PersonRow[]>("people_overview"),
   /** Meeting id → the matching bit of its transcript, for a search. */

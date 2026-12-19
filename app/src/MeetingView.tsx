@@ -30,6 +30,7 @@ import { ExpandingTabList } from "@/components/ui/expanding-tabs";
 import { EmptyState, FadeIn, SELECT, SPRING, StatusBadge } from "@/components/app-ui";
 import { ChatPanel } from "./ChatPanel";
 import { DueDate } from "./DueDate";
+import { Assignee } from "./Assignee";
 import { hits } from "@/lib/text";
 
 type Tab = "summary" | "transcript" | "tasks" | "scratchpad" | "ask";
@@ -248,7 +249,7 @@ export function MeetingView(props: {
                 jump={jump}
                 chapters={m.chapters}
                 speakers={m.speakers}
-                onMove={(segmentId, speakerId) => run(() => api.setSegmentSpeaker(segmentId, speakerId))}
+                onMove={(segmentId, speakerId) => run(() => api.setSegmentSpeaker(id, segmentId, speakerId))}
               />
             ) : (
               <EmptyState icon={<ChatsCircle />} title="Transkript henüz yok">
@@ -262,6 +263,7 @@ export function MeetingView(props: {
               onEdit={(t, text) => run(() => api.editTask(t, text))}
               onDue={(t, due) => run(() => api.setTaskDue(t, due))}
               onAdd={(text) => run(() => api.addTask(id, text))}
+              onAssign={(t, name) => run(() => api.setTaskAssignee(t, name))}
             />
           )}
           {tab === "scratchpad" && <Scratchpad initial={m.scratchpad_md} onSave={(v) => api.updateMeeting(id, "scratchpad_md", v)} />}
@@ -647,6 +649,11 @@ function Transcript(props: {
                     {sp.name}
                   </option>
                 ))}
+                {!s.speaker_id && (
+                  <option value="" disabled>
+                    —
+                  </option>
+                )}
                 <option value="new">+ Yeni konuşmacı</option>
               </select>
               <span className="min-w-0 flex-1">{s.text}</span>
@@ -762,10 +769,15 @@ function TaskList(props: {
   onEdit: (id: string, text: string) => void;
   onDue: (id: string, due: string | null) => void;
   onAdd: (text: string) => void;
+  onAssign: (id: string, name: string | null) => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [newText, setNewText] = useState("");
+  const [people, setPeople] = useState<string[]>([]);
+  useEffect(() => {
+    api.listPeople().then(setPeople, () => {});
+  }, []);
   return (
     <Card className="gap-0 py-1 shadow-none dark:ring-0">
       <ul className="flex flex-col">
@@ -800,7 +812,7 @@ function TaskList(props: {
                 </span>
               )}
               <DueDate due={t.due} done={t.done} onChange={(due) => props.onDue(t.id, due)} />
-              {t.assignee && <Badge variant="outline">{t.assignee}</Badge>}
+              <Assignee name={t.assignee} people={people} onChange={(name) => props.onAssign(t.id, name)} />
               <button
                 className="text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-foreground pointer-coarse:opacity-60"
                 title="Sil"

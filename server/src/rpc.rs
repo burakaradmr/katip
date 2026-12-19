@@ -71,9 +71,30 @@ pub async fn call(srv: &Server, user: &Arc<User>, cmd: &str, a: &Value) -> Resul
             ok(json!({ "exported_at": db::now_ms(), "meetings": meetings }))
         }
         "get_transcript" => ok(db::transcript(&conn, &arg::<String>(a, "id")?)?),
+        "set_task_assignee" => ok(db::set_task_assignee(&conn, &arg::<String>(a, "id")?, arg::<Option<String>>(a, "name")?.as_deref())?),
         "set_segment_speaker" => {
             let mut conn = conn;
-            ok(db::set_segment_speaker(&mut conn, arg(a, "segmentId")?, arg::<Option<String>>(a, "speakerId")?.as_deref())?)
+            let (meeting, segment): (String, i64) = (arg(a, "meetingId")?, arg(a, "segmentId")?);
+            // The voice that loses the line had it in its sample; people named by hand in this
+            // meeting get their voiceprints rebuilt from what is left.
+            let before: Option<String> = conn
+                .query_row("SELECT speaker_id FROM segments WHERE id = ?1 AND meeting_id = ?2", rusqlite::params![segment, meeting], |r| r.get(0))
+                .ok()
+                .flatten();
+            let people: Vec<String> = conn
+                .prepare("SELECT DISTINCT person_id FROM speakers WHERE meeting_id = ?1 AND person_id IS NOT NULL AND match = 'manual'")
+                .and_then(|mut st| st.query_map([&meeting], |r| r.get(0))?.collect())
+                .map_err(anyhow::Error::from)?;
+            let to = db::set_segment_speaker(&mut conn, &meeting, segment, arg::<Option<String>>(a, "speakerId")?.as_deref())?;
+            if let Some(old) = before.filter(|o| *o != to) {
+                conn.execute("UPDATE speakers SET embedding = NULL WHERE id = ?1", [&old]).map_err(anyhow::Error::from)?;
+            }
+            for p in people {
+                if let Err(e) = crate::voice::rebuild(&conn, &p) {
+                    eprintln!("[{}] ses izi yeniden kurulamadı: {e:#}", user.id);
+                }
+            }
+            ok(to)
         }
         "get_speaker_clip" => {
             let (path, ch, s, e) = db::clip_info(&conn, &arg::<String>(a, "speakerId")?)?;

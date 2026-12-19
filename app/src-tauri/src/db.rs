@@ -539,12 +539,15 @@ pub fn auto_match_speakers(conn: &Connection, meeting_id: &str) -> Result<()> {
 /// A transcript line was someone else: moves it to `speaker_id`, or with None to a new speaker
 /// of the same channel (one the diarization missed). A speaker left with no lines goes.
 /// Returns the speaker the line now belongs to.
-pub fn set_segment_speaker(conn: &mut Connection, segment_id: i64, speaker_id: Option<&str>) -> Result<String> {
+/// `meeting` is checked: segment ids are per-database row ids, so a line id from another library
+/// (a desktop meeting not yet uploaded) must not touch whichever meeting has that id here.
+pub fn set_segment_speaker(conn: &mut Connection, meeting: &str, segment_id: i64, speaker_id: Option<&str>) -> Result<String> {
     let tx = conn.transaction()?;
     let (meeting, channel, start, end): (String, i64, i64, i64) = tx
         .query_row(
-            "SELECT g.meeting_id, coalesce(s.channel, 0), g.start_ms, g.end_ms FROM segments g LEFT JOIN speakers s ON s.id = g.speaker_id WHERE g.id = ?1",
-            [segment_id],
+            "SELECT g.meeting_id, coalesce(s.channel, 0), g.start_ms, g.end_ms FROM segments g LEFT JOIN speakers s ON s.id = g.speaker_id
+             WHERE g.id = ?1 AND g.meeting_id = ?2",
+            params![segment_id, meeting],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?
@@ -825,6 +828,22 @@ pub fn edit_task(conn: &Connection, id: &str, text: &str) -> Result<()> {
             params![id, text.trim(), now_ms()],
         )?;
     }
+    Ok(())
+}
+
+/// Who a task is for. A known person is linked (their page counts it); any other name is kept
+/// as written, like a name the notes heard. Empty or None: nobody.
+pub fn set_task_assignee(conn: &Connection, id: &str, name: Option<&str>) -> Result<()> {
+    let name = name.map(str::trim).filter(|n| !n.is_empty());
+    let person: Option<String> = match name {
+        Some(n) => conn.query_row("SELECT id FROM people WHERE name = ?1 COLLATE NOCASE", [n], |r| r.get(0)).optional()?,
+        None => None,
+    };
+    let changed = conn.execute(
+        "UPDATE tasks SET assignee_id = ?2, assignee_name = ?3, updated_at = ?4 WHERE id = ?1",
+        params![id, person, name, now_ms()],
+    )?;
+    anyhow::ensure!(changed == 1, "görev yok");
     Ok(())
 }
 
@@ -1611,6 +1630,27 @@ mod tests {
     }
 
     #[test]
+    fn a_task_is_given_to_someone_and_taken_back() {
+        let mut c = memory();
+        create_meeting(&c, "m1", "in_person", "x.wav").unwrap();
+        save_notes(&mut c, "m1", "T", "k", "## Özet", &[NewTask { text: "Rapor".into(), assignee: None, due: None }]).unwrap();
+        person_id(&c, "Ayşe").unwrap();
+        let t = tasks(&c, "m1").unwrap()[0].id.clone();
+        // A known person (any case) is linked and shown under their own spelling.
+        set_task_assignee(&c, &t, Some(" ayşe ")).unwrap();
+        let linked: Option<String> = c.query_row("SELECT assignee_id FROM tasks WHERE id = ?1", [&t], |r| r.get(0)).unwrap();
+        assert!(linked.is_some());
+        assert_eq!(tasks(&c, "m1").unwrap()[0].assignee.as_deref(), Some("Ayşe"));
+        // Someone not in the library is kept by name, and no person is made for them.
+        set_task_assignee(&c, &t, Some("Burak")).unwrap();
+        assert_eq!(tasks(&c, "m1").unwrap()[0].assignee.as_deref(), Some("Burak"));
+        assert_eq!(c.query_row("SELECT count(*) FROM people", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        set_task_assignee(&c, &t, Some("  ")).unwrap();
+        assert_eq!(tasks(&c, "m1").unwrap()[0].assignee, None);
+        assert!(set_task_assignee(&c, "yok", Some("Ali")).is_err());
+    }
+
+    #[test]
     fn a_line_moves_to_another_or_a_new_speaker() {
         let mut c = memory();
         create_meeting(&c, "m1", "in_person", "x.wav").unwrap();
@@ -1618,19 +1658,20 @@ mod tests {
         let t = transcript(&c, "m1").unwrap();
         let (first, second) = (t[1].speaker_id.clone().unwrap(), t[2].speaker_id.clone().unwrap());
         // "Selam" was someone new: a third speaker, with that line as its sample.
-        let new = set_segment_speaker(&mut c, t[1].id, None).unwrap();
+        assert!(set_segment_speaker(&mut c, "m2", t[1].id, None).is_err(), "a line of another meeting");
+        let new = set_segment_speaker(&mut c, "m1", t[1].id, None).unwrap();
         let sp = speakers(&c, "m1").unwrap();
         assert_eq!(sp.len(), 3);
         let n = sp.iter().find(|s| s.id == new).unwrap();
         assert_eq!((n.label, n.clip_start_ms, n.clip_end_ms), (2, Some(1000), Some(2000)));
         // "Nasılsın" was the first speaker: the second has no lines left and goes.
-        assert_eq!(set_segment_speaker(&mut c, t[2].id, Some(&first)).unwrap(), first);
+        assert_eq!(set_segment_speaker(&mut c, "m1", t[2].id, Some(&first)).unwrap(), first);
         assert!(!speakers(&c, "m1").unwrap().iter().any(|s| s.id == second));
         // Another meeting's speaker is refused.
         create_meeting(&c, "m2", "in_person", "y.wav").unwrap();
         replace_transcript(&mut c, "m2", "mock", None, &[seg(0, 0, 0, 1000, "Başka")]).unwrap();
         let other = transcript(&c, "m2").unwrap()[0].speaker_id.clone().unwrap();
-        assert!(set_segment_speaker(&mut c, t[0].id, Some(&other)).is_err());
+        assert!(set_segment_speaker(&mut c, "m1", t[0].id, Some(&other)).is_err());
     }
 
     #[test]

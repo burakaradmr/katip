@@ -210,8 +210,13 @@ fn meeting_audio_path(state: State<AppState>, id: String) -> CmdResult<Option<St
 }
 
 #[tauri::command]
-fn set_segment_speaker(state: State<AppState>, segment_id: i64, speaker_id: Option<String>) -> CmdResult<String> {
-    db::set_segment_speaker(&mut state.db.lock().unwrap(), segment_id, speaker_id.as_deref()).map_err(anyerr)
+fn set_task_assignee(state: State<AppState>, id: String, name: Option<String>) -> CmdResult<()> {
+    db::set_task_assignee(&state.db.lock().unwrap(), &id, name.as_deref()).map_err(anyerr)
+}
+
+#[tauri::command]
+fn set_segment_speaker(state: State<AppState>, meeting_id: String, segment_id: i64, speaker_id: Option<String>) -> CmdResult<String> {
+    db::set_segment_speaker(&mut state.db.lock().unwrap(), &meeting_id, segment_id, speaker_id.as_deref()).map_err(anyerr)
 }
 
 #[tauri::command]
@@ -483,7 +488,15 @@ async fn import_audio(app: AppHandle, request: tauri::ipc::Request<'_>) -> CmdRe
 /// The same for a file dropped on the window: read from disk as it decodes, not held in memory.
 #[tauri::command]
 async fn import_audio_path(app: AppHandle, path: String) -> CmdResult<String> {
+    // Only a plain local file: a network path (\\host\x.mp3) would make Windows send the user's
+    // credentials to that host.
+    if path.starts_with("\\\\") || path.starts_with("//") {
+        return Err("ağ yolundaki dosyalar içe aktarılamaz; önce bilgisayara kopyala".into());
+    }
     let path = std::path::PathBuf::from(path);
+    if !path.is_file() {
+        return Err("dosya bulunamadı".into());
+    }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     if !["mp3", "m4a", "mp4", "aac", "wav", "flac", "ogg", "oga", "opus", "webm", "mov"].contains(&ext.as_str()) {
         return Err("bu bir ses dosyası değil".into());
@@ -672,6 +685,7 @@ pub fn run() {
             import_audio,
             import_audio_path,
             set_segment_speaker,
+            set_task_assignee,
             delete_meeting,
         ])
         .run(tauri::generate_context!())
