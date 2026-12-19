@@ -34,7 +34,8 @@ Bunlara ek olarak:
 - **Kayıt sırasında not:** Kayıt sürerken aldığın notlar özetin önceliklerini belirler.
 - **Toplantı algılama (Windows):** Bir toplantı uygulaması mikrofonu açınca kaydı önerir, toplantı bitmiş görünürse haber verir.
 - **Kısayol ve küçük kayıt penceresi:** `Ctrl+Alt+Shift+R` kaydı başlatır/durdurur; kayıt sırasında süreyi ve ses seviyesini gösteren küçük bir pencere açılır.
-- **Arama, etiketler, görev listesi:** Tüm toplantılarda tam metin arama, etiketle filtreleme ve tüm açık görevler tek listede.
+- **Arama, etiketler, görev listesi:** Tüm toplantılarda tam metin arama ve etiketle filtreleme. Tüm açık görevler tek listede: son tarihe göre gruplu, kişiye ve metne göre süzülür, görev birine verilir; liste mesaja yapıştırmak için kopyalanır ya da takvime (.ics) aktarılır.
+- **Tekrarlayan toplantılar:** Aynı etiketi taşıyan bir toplantının görevlerinde, önceki toplantılardan açık kalan işler de görünür.
 - **Obsidian'a ekleme:** Bitmiş toplantıyı özet, görevler ve dökümle birlikte Obsidian kasana not olarak ekler (istersen otomatik).
 - **Kesintiye dayanıklı:** Bilgisayar kapanırsa kayıt bozulmaz; Katip açılınca yarım kalan kaydı onarıp işler. Telefonda sekme kapansa da kayıt cihazda kalır, tekrar açınca yüklenir.
 - **Ses dosyası yükle:** Telefonun ses kaydı, Zoom kaydı ya da başka bir kayıt (m4a, mp3, wav, flac, ogg; hesapla kullanırken opus ve webm de) yüklenir, kendi kaydın gibi işlenir. Dosyayı pencereye sürükleyip bırakmak da yeter.
@@ -43,8 +44,8 @@ Bunlara ek olarak:
 - **Konuşmacıyı düzelt:** Yanlış kişiye yazılmış bir cümleyi doğru kişiye taşı; ayrılmamış biri için yeni konuşmacı aç.
 - **Kim ne kadar konuştu:** Konuşmacı başına konuşma payı. Toplantıda adıyla hitap edilen kişi için ad önerisi.
 - **Son tarihler ve hatırlatma:** "Cuma", "haftaya salı" gibi söylenen tarihler göreve yazılır; günü gelen ve geciken görevler için masaüstü bildirimi.
-- **Dışa aktar, paylaş:** Toplantıyı Markdown olarak al; hesapla kullanırken özet ve görevler için salt okunur bağlantı paylaş (transkript ve ses paylaşılmaz, bağlantı her an kapatılabilir).
-- **Komut paleti:** `Ctrl+K` (macOS'ta `⌘K`) ile toplantı ara, kayıt başlat, sayfalara git, "Bu haftayı özetle". Aramadan açılan toplantı transkriptte bulunan yere atlar.
+- **Dışa aktar, paylaş:** Toplantıyı Markdown olarak al ya da toplantı notunu PDF olarak yazdır; katılımcılara takip e-postası taslağını tek tıkla hazırlat; hesapla kullanırken özet ve görevler için salt okunur bağlantı paylaş (transkript ve ses paylaşılmaz, bağlantı her an kapatılabilir).
+- **Komut paleti:** `Ctrl+K` (macOS'ta `⌘K`) ile toplantı ve görev ara, kayıt başlat, sayfalara git, "Bu haftayı özetle". Aramadan açılan toplantı transkriptte bulunan yere atlar.
 - **Kişiler:** İsim verdiğin herkes; kiminle kaç toplantı yaptın, en son ne zaman, açık görevleri. Bir kişiye tıklayıp onun hakkında soru sorabilirsin.
 - **Claude'a bağla (MCP):** Claude Code toplantılarını, dökümleri ve görevleri okur; görev ekleyip tamamlayabilir. Ayarlar'daki komutu bir kez çalıştırman yeter; hesapla kullanırken anahtarlar Ayarlar'dan iptal edilebilir.
 
