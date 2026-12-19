@@ -23,7 +23,9 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
     api.listPeople().then(setPeople, () => {});
   }, []);
   const assignees = [...new Set(tasks.map((t) => t.assignee).filter((a): a is string => !!a))].sort((a, b) => a.localeCompare(b, "tr"));
-  const shown = tasks.filter((t) => !who || (who === "-" ? !t.assignee : t.assignee === who));
+  // A person with no tasks left (given away, or only done ones) falls back to everyone.
+  const active = who === "-" || assignees.includes(who) ? who : "";
+  const shown = tasks.filter((t) => !active || (active === "-" ? !t.assignee : t.assignee === active));
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
@@ -33,7 +35,7 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
         actions={
           <div className="flex flex-wrap items-center gap-3">
             {assignees.length > 0 && (
-              <select aria-label="Kimin görevleri" className={cn(SELECT, "h-8 w-auto")} value={who} onChange={(e) => setWho(e.target.value)}>
+              <select aria-label="Kimin görevleri" className={cn(SELECT, "h-8 w-auto")} value={active} onChange={(e) => setWho(e.target.value)}>
                 <option value="">Herkes</option>
                 {assignees.map((a) => (
                   <option key={a} value={a}>
@@ -74,8 +76,8 @@ export function TasksView(props: { onOpenMeeting: (id: string) => void; onChange
                   <span className={cn("min-w-0 flex-1 basis-48 text-sm", t.done && "text-muted-foreground line-through")}>{t.text}</span>
                   {/* On a phone this wraps under the text, lined up with it (checkbox + gap). */}
                   <div className="ml-7 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 sm:ml-0">
-                    <DueDate due={t.due} done={t.done} onChange={(due) => api.setTaskDue(t.id, due).then(load)} />
-                    <Assignee name={t.assignee} people={people} onChange={(name) => api.setTaskAssignee(t.id, name).then(load)} />
+                    <DueDate due={t.due} done={t.done} onChange={(due) => api.setTaskDue(t.id, due).then(load, load)} />
+                    <Assignee name={t.assignee} people={people} onChange={(name) => api.setTaskAssignee(t.id, name).then(load, load)} />
                     {t.meeting_id && (
                       <Button
                         variant="link"

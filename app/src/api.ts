@@ -128,7 +128,8 @@ export const api = {
   getTranscript: (id: string) => invoke<Segment[]>("get_transcript", { id }),
   getSpeakerClip: (speakerId: string) => invoke<ArrayBuffer>("get_speaker_clip", { speakerId }),
   /** Who a task is for; null or "" clears it. */
-  setTaskAssignee: (id: string, name: string | null) => invoke<void>("set_task_assignee", { id, name }),
+  // `meetingId` (optional): lets a task of a desktop meeting not yet uploaded be changed on the device.
+  setTaskAssignee: (id: string, name: string | null, meetingId?: string) => invoke<void>("set_task_assignee", { id, name, meetingId }),
   nameSpeaker: (speakerId: string, name: string) => invoke<void>("name_speaker", { speakerId, name }),
   /** A line said by someone else; `speakerId` null: a new speaker. Returns the line's speaker. */
   setSegmentSpeaker: (meetingId: string, segmentId: number, speakerId: string | null) =>
@@ -142,10 +143,10 @@ export const api = {
   renamePerson: (from: string, to: string) => invoke<string>("rename_person", { from, to }),
   updateMeeting: (id: string, field: "title" | "summary_md" | "scratchpad_md", value: string) =>
     invoke<void>("update_meeting", { id, field, value }),
-  setTaskDone: (id: string, done: boolean) => invoke<void>("set_task_done", { id, done }),
+  setTaskDone: (id: string, done: boolean, meetingId?: string) => invoke<void>("set_task_done", { id, done, meetingId }),
   addTask: (meetingId: string, text: string) => invoke<string>("add_task", { meetingId, text }),
-  editTask: (id: string, text: string) => invoke<void>("edit_task", { id, text }),
-  setTaskDue: (id: string, due: string | null) => invoke<void>("set_task_due", { id, due }),
+  editTask: (id: string, text: string, meetingId?: string) => invoke<void>("edit_task", { id, text, meetingId }),
+  setTaskDue: (id: string, due: string | null, meetingId?: string) => invoke<void>("set_task_due", { id, due, meetingId }),
   rerun: (id: string, stage?: string) => invoke<void>("rerun", { id, stage: stage ?? null }),
   deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
   /** Account only: the meeting's read-only link token, if shared. */

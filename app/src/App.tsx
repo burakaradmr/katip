@@ -556,18 +556,23 @@ function DropImport(props: { onImported: (id: string) => void; onError: (e: stri
       }}
     />
   );
-  if (state === "idle") return picker;
+  // The input keeps one place in the tree: moving it would re-create it, and a pick made in a
+  // dialog opened before the state changed would land on the old, detached element.
   return (
-    <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-background/70 backdrop-blur-sm">
+    <>
       {picker}
-      <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed bg-card px-10 py-8 text-center">
-        {state === "over" ? <UploadIcon className="size-6" /> : <LoaderIcon className="size-6 animate-spin" />}
-        <p className="font-medium">
-          {state === "over" ? "Ses dosyasını bırak" : progress > 0 && progress < 1 ? `Yükleniyor… %${Math.round(progress * 100)}` : "İçe aktarılıyor…"}
-        </p>
-        <p className="text-sm text-muted-foreground">Toplantı olarak eklenir, kendi kaydın gibi işlenir.</p>
-      </div>
-    </div>
+      {state !== "idle" && (
+        <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-background/70 backdrop-blur-sm">
+          <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed bg-card px-10 py-8 text-center">
+            {state === "over" ? <UploadIcon className="size-6" /> : <LoaderIcon className="size-6 animate-spin" />}
+            <p className="font-medium">
+              {state === "over" ? "Ses dosyasını bırak" : progress > 0 && progress < 1 ? `Yükleniyor… %${Math.round(progress * 100)}` : "İçe aktarılıyor…"}
+            </p>
+            <p className="text-sm text-muted-foreground">Toplantı olarak eklenir, kendi kaydın gibi işlenir.</p>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 

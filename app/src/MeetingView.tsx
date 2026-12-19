@@ -259,11 +259,11 @@ export function MeetingView(props: {
           {tab === "tasks" && (
             <TaskList
               tasks={m.tasks}
-              onToggle={(t, done) => run(() => api.setTaskDone(t, done))}
-              onEdit={(t, text) => run(() => api.editTask(t, text))}
-              onDue={(t, due) => run(() => api.setTaskDue(t, due))}
+              onToggle={(t, done) => run(() => api.setTaskDone(t, done, id))}
+              onEdit={(t, text) => run(() => api.editTask(t, text, id))}
+              onDue={(t, due) => run(() => api.setTaskDue(t, due, id))}
               onAdd={(text) => run(() => api.addTask(id, text))}
-              onAssign={(t, name) => run(() => api.setTaskAssignee(t, name))}
+              onAssign={(t, name) => run(() => api.setTaskAssignee(t, name, id))}
             />
           )}
           {tab === "scratchpad" && <Scratchpad initial={m.scratchpad_md} onSave={(v) => api.updateMeeting(id, "scratchpad_md", v)} />}

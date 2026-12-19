@@ -84,8 +84,9 @@ if (isTauri)
 let recovering: Promise<void> | null = null;
 
 export async function invoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
-  const target = (args.id ?? args.meetingId) as string | undefined;
-  if (!remote() || (isTauri && (DEVICE_COMMANDS.has(cmd) || (target && localIds.has(target))))) {
+  // A command about a desktop meeting not yet uploaded (its id, or a task's meetingId) stays here.
+  const local = [args.id, args.meetingId].some((x) => typeof x === "string" && localIds.has(x));
+  if (!remote() || (isTauri && (DEVICE_COMMANDS.has(cmd) || local))) {
     const r = await tauriInvoke<T>(cmd, args);
     if (isTauri && remote() && (cmd === "start_recording" || cmd === "recording_state" || cmd === "import_audio_path")) {
       const id = cmd === "recording_state" ? (r as { meeting_id: string } | null)?.meeting_id : (r as string);
