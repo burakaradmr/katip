@@ -721,7 +721,30 @@ pub fn valid_due(due: Option<&str>) -> Option<String> {
     let d = due?.trim();
     let b = d.as_bytes();
     let ok = b.len() == 10 && b[4] == b'-' && b[7] == b'-' && d.chars().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
-    ok.then(|| d.to_string())
+    if !ok {
+        return None;
+    }
+    // A real calendar day: "2026-02-30" would break calendars that import the tasks.
+    let (y, m, day): (u32, u32, u32) = (d[..4].parse().ok()?, d[5..7].parse().ok()?, d[8..].parse().ok()?);
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let last = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    (1..=last).contains(&day).then(|| d.to_string())
+}
+
+#[test]
+fn due_dates_are_real_days() {
+    for ok in ["2026-12-31", "2028-02-29", "2000-02-29", " 2026-01-01 "] {
+        assert!(valid_due(Some(ok)).is_some(), "{ok}");
+    }
+    for bad in ["2026-02-29", "1900-02-29", "2026-13-01", "2026-04-31", "2026-00-10", "2026-01-00", "26-1-1", "yarın"] {
+        assert!(valid_due(Some(bad)).is_none(), "{bad}");
+    }
 }
 
 pub fn set_task_due(conn: &Connection, id: &str, due: Option<&str>) -> Result<()> {

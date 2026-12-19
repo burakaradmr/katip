@@ -39,6 +39,9 @@ export function tasksIcs(tasks: IcsTask[], now = new Date()) {
   const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
   const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Katip//Gorevler//TR", "CALSCALE:GREGORIAN"];
   for (const t of tasks) {
+    // One impossible date (saved before dates were checked) would make strict calendars reject the file.
+    const [y, m, d] = t.due.split("-").map(Number);
+    if (new Date(Date.UTC(y, m - 1, d)).toISOString().slice(0, 10) !== t.due) continue;
     const about = [t.meeting && `Toplantı: ${t.meeting}`, t.assignee && `Kişi: ${t.assignee}`].filter(Boolean).join("\n");
     lines.push(
       "BEGIN:VEVENT",

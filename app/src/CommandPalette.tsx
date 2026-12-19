@@ -28,7 +28,8 @@ export function CommandPalette(props: {
   useEffect(() => {
     if (open) api.allTasks(false).then(setTasks, () => setTasks([]));
   }, [open]);
-  const [sel, setSel] = useState(0);
+  // The chosen row by key: meeting results arrive later and must not move the highlight.
+  const [selKey, setSelKey] = useState<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -102,7 +103,8 @@ export function CommandPalette(props: {
     return [...actions.filter((a) => !q || fold(a.title).includes(q)), ...found, ...taskHits];
   }, [meetings, tasks, query, props]);
 
-  useEffect(() => setSel(0), [query, open]);
+  const sel = Math.max(0, items.findIndex((i) => i.key === selKey));
+  useEffect(() => setSelKey(null), [query, open]);
   useEffect(() => {
     list.current?.querySelector(`[data-index="${sel}"]`)?.scrollIntoView({ block: "nearest" });
   }, [sel]);
@@ -111,7 +113,7 @@ export function CommandPalette(props: {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const n = items.length || 1;
-      setSel((s) => (s + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+      setSelKey(items[(sel + (e.key === "ArrowDown" ? 1 : n - 1)) % n]?.key ?? null);
     } else if (e.key === "Enter") {
       e.preventDefault();
       items[sel]?.run();
@@ -153,7 +155,7 @@ export function CommandPalette(props: {
                 data-index={i}
                 role="option"
                 aria-selected={i === sel}
-                onMouseMove={() => setSel(i)}
+                onMouseMove={() => setSelKey(it.key)}
                 onClick={it.run}
                 className={cn(
                   "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",

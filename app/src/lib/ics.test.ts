@@ -7,6 +7,7 @@ test("tasksIcs: all-day events, escaped text, folded long lines", () => {
     [
       { id: "t1", text: "Teklifi gönder; fiyat, KDV dahil", due: "2026-12-31", meeting: "Bütçe", assignee: "Ayşe" },
       { id: "t2", text: "Ç".repeat(60), due: "2026-02-28" },
+      { id: "t3", text: "olmayan gün", due: "2026-02-30" },
     ],
     new Date(Date.UTC(2026, 11, 19, 3, 4, 5)),
   );
@@ -18,5 +19,6 @@ test("tasksIcs: all-day events, escaped text, folded long lines", () => {
   assert.match(ics, /DESCRIPTION:Toplantı: Bütçe\\nKişi: Ayşe/);
   // Every physical line fits in 75 bytes; unfolding gives the original back.
   for (const l of ics.split("\r\n")) assert.ok(new TextEncoder().encode(l).length <= 75, l);
+  assert.ok(!ics.includes("olmayan gün"));
   assert.ok(ics.replace(/\r\n /g, "").includes(`SUMMARY:${"Ç".repeat(60)}`));
 });

@@ -51,7 +51,8 @@ export function MeetingView(props: {
   id: string;
   find?: string;
   /** Open on this tab (e.g. Tasks, from a task found with Ctrl+K). */
-  tab?: "tasks";
+  /** Open on this tab; a new object each time, so opening it twice switches twice. */
+  tab?: { to: "tasks" };
   /** Open the transcript at this time (ms), e.g. from a chat citation. */
   at?: number;
   isRecording: boolean;
@@ -62,11 +63,17 @@ export function MeetingView(props: {
   const { id } = props;
   const [m, setM] = useState<MeetingDetail | null>(null);
   const [segments, setSegments] = useState<Segment[]>([]);
-  const [tab, setTab] = useState<Tab>(props.tab ?? (props.isRecording ? "scratchpad" : "summary"));
+  const [tab, setTab] = useState<Tab>(props.tab?.to ?? (props.isRecording ? "scratchpad" : "summary"));
   useEffect(() => {
-    if (props.tab) setTab(props.tab);
+    if (props.tab) setTab(props.tab.to);
   }, [id, props.tab]);
-  const [askDraft, setAskDraft] = useState<string | undefined>(undefined);
+  // "Takip e-postası": a one-off draft for the chat; a new number remounts it on every click.
+  const [ask, setAsk] = useState<{ draft?: string; n: number }>({ n: 0 });
+  const clearDraft = () => setAsk((a) => (a.draft ? { n: a.n } : a));
+  useEffect(() => {
+    if (tab !== "ask") clearDraft();
+  }, [tab]);
+  useEffect(clearDraft, [id]);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ msg: string; fn: () => Promise<unknown> } | null>(null);
   const wasRecording = useRef(props.isRecording);
@@ -169,7 +176,7 @@ export function MeetingView(props: {
               variant="ghost"
               title="Toplantı sohbetinde hazır bir istek açar; göndermeden önce düzenleyebilirsin"
               onClick={() => {
-                setAskDraft(FOLLOW_UP);
+                setAsk((a) => ({ draft: FOLLOW_UP, n: a.n + 1 }));
                 setTab("ask");
               }}
             >
@@ -293,7 +300,7 @@ export function MeetingView(props: {
           )}
           {tab === "scratchpad" && <Scratchpad initial={m.scratchpad_md} onSave={(v) => api.updateMeeting(id, "scratchpad_md", v)} />}
           {tab === "ask" && (
-            <ChatPanel key={askDraft ?? ""} meetingId={id} draft={askDraft} onCite={(mid, at) => mid === id && (at === undefined ? setTab("summary") : jumpTo(at))} />
+            <ChatPanel key={`${id}:${ask.n}`} meetingId={id} draft={ask.draft} onCite={(mid, at) => mid === id && (at === undefined ? setTab("summary") : jumpTo(at))} />
           )}
         </motion.section>
       </AnimatePresence>
@@ -1190,15 +1197,16 @@ function PrintButton(props: { m: MeetingDetail }) {
     const md = meetingMarkdown(props.m, [])
       .replace(/^- \[x\] /gm, "- ☑ ")
       .replace(/^- \[ \] /gm, "- ☐ ");
+    // macOS may never send "afterprint": drop a sheet left from an earlier print.
+    document.querySelectorAll(".print-sheet").forEach((e) => e.remove());
     const sheet = document.createElement("div");
     sheet.className = "print-sheet prose";
     sheet.innerHTML = renderMarkdown(md); // escapes everything first
     document.body.append(sheet);
-    const title = document.title;
     document.title = props.m.title; // the PDF's suggested file name
     const done = () => {
       sheet.remove();
-      document.title = title;
+      document.title = "Katip";
       window.removeEventListener("afterprint", done);
     };
     window.addEventListener("afterprint", done);
