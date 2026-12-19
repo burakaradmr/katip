@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeftIcon, ContactRoundIcon, PencilIcon, SparklesIcon } from "lucide-react";
+import { ArrowLeftIcon, CheckIcon, ContactRoundIcon, CopyIcon, PencilIcon, SparklesIcon } from "lucide-react";
 import { api, formatClock, formatDate, MeetingRow, PersonRow, TaskWithMeeting } from "@/api";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState, PageTitle } from "@/components/app-ui";
 import { DueDate } from "./DueDate";
-import { nameKey } from "@/lib/text";
+import { nameKey, taskLines } from "@/lib/text";
 
 const Initial = ({ name }: { name: string }) => (
   <span className="grid size-8 shrink-0 place-items-center rounded-full bg-muted text-sm font-semibold">{name.slice(0, 1).toLocaleUpperCase("tr")}</span>
@@ -104,6 +104,7 @@ function Person(props: {
     await api.renamePerson(props.name, to).then(props.onRenamed, (e) => setError(String(e)));
   }
   const [tasks, setTasks] = useState<TaskWithMeeting[]>([]);
+  const [copied, setCopied] = useState(false);
   const load = () => {
     api.personMeetings(props.name).then(setMeetings, () => {});
     // Same match as the database (NOCASE folds ASCII letters only), so this list and the count agree.
@@ -150,7 +151,22 @@ function Person(props: {
 
       {error && <p className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
       <section className="flex flex-col gap-2">
-        <h2 className="text-sm font-medium">Açık görevleri</h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-medium">Açık görevleri</h2>
+          {tasks.length > 0 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 text-xs text-muted-foreground"
+              title="Görevlerini ona gönderilecek metin olarak kopyalar"
+              onClick={() =>
+                navigator.clipboard.writeText(taskLines(tasks, false)).then(() => (setCopied(true), setTimeout(() => setCopied(false), 1500)), () => {})
+              }
+            >
+              {copied ? <CheckIcon /> : <CopyIcon />} {copied ? "Kopyalandı" : "Kopyala"}
+            </Button>
+          )}
+        </div>
         {tasks.length === 0 ? (
           <p className="text-sm text-muted-foreground">Açık görevi yok.</p>
         ) : (
