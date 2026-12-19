@@ -68,12 +68,11 @@ export function MeetingView(props: {
     if (props.tab) setTab(props.tab.to);
   }, [id, props.tab]);
   // "Takip e-postası": a one-off draft for the chat; a new number remounts it on every click.
-  const [ask, setAsk] = useState<{ draft?: string; n: number }>({ n: 0 });
-  const clearDraft = () => setAsk((a) => (a.draft ? { n: a.n } : a));
+  // It belongs to the meeting it was made for: switching meetings must not carry it along.
+  const [ask, setAsk] = useState<{ draft?: string; id?: string; n: number }>({ n: 0 });
   useEffect(() => {
-    if (tab !== "ask") clearDraft();
-  }, [tab]);
-  useEffect(clearDraft, [id]);
+    if (tab !== "ask" || ask.id !== id) setAsk((a) => (a.draft ? { n: a.n } : a));
+  }, [tab, id]);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ msg: string; fn: () => Promise<unknown> } | null>(null);
   const wasRecording = useRef(props.isRecording);
@@ -176,7 +175,7 @@ export function MeetingView(props: {
               variant="ghost"
               title="Toplantı sohbetinde hazır bir istek açar; göndermeden önce düzenleyebilirsin"
               onClick={() => {
-                setAsk((a) => ({ draft: FOLLOW_UP, n: a.n + 1 }));
+                setAsk((a) => ({ draft: FOLLOW_UP, id, n: a.n + 1 }));
                 setTab("ask");
               }}
             >
@@ -298,10 +297,10 @@ export function MeetingView(props: {
               onAssign={(t, name) => run(() => api.setTaskAssignee(t, name, id))}
             />
           )}
-          {tab === "tasks" && m.tags.length > 0 && <CarriedTasks m={m} onChanged={props.onChanged} />}
+          {tab === "tasks" && m.tags.length > 0 && <CarriedTasks key={m.id} m={m} onChanged={props.onChanged} />}
           {tab === "scratchpad" && <Scratchpad initial={m.scratchpad_md} onSave={(v) => api.updateMeeting(id, "scratchpad_md", v)} />}
           {tab === "ask" && (
-            <ChatPanel key={`${id}:${ask.n}`} meetingId={id} draft={ask.draft} onCite={(mid, at) => mid === id && (at === undefined ? setTab("summary") : jumpTo(at))} />
+            <ChatPanel key={`${id}:${ask.n}`} meetingId={id} draft={ask.id === id ? ask.draft : undefined} onCite={(mid, at) => mid === id && (at === undefined ? setTab("summary") : jumpTo(at))} />
           )}
         </motion.section>
       </AnimatePresence>
@@ -801,10 +800,12 @@ function CarriedTasks(props: { m: MeetingDetail; onChanged: () => void }) {
   const { m } = props;
   const [tasks, setTasks] = useState<TaskWithMeeting[]>([]);
   const tagKey = m.tags.map((t) => t.id).join(",");
+  const seq = useRef(0); // only the latest load may set the list
   const load = useCallback(async () => {
+    const n = ++seq.current;
     const [lists, open] = await Promise.all([Promise.all(m.tags.map((t) => api.listMeetings(undefined, t.id))), api.allTasks(false)]);
     const earlier = new Set(lists.flat().filter((r) => r.started_at < m.started_at).map((r) => r.id));
-    setTasks(open.filter((t) => t.meeting_id && earlier.has(t.meeting_id)));
+    if (n === seq.current) setTasks(open.filter((t) => t.meeting_id && earlier.has(t.meeting_id)));
   }, [m.id, m.started_at, tagKey]);
   useEffect(() => {
     load().catch(() => setTasks([]));
@@ -823,6 +824,7 @@ function CarriedTasks(props: { m: MeetingDetail; onChanged: () => void }) {
                 type="checkbox"
                 className="size-4 accent-foreground"
                 aria-label="Tamamlandı"
+                checked={false}
                 onChange={() => api.setTaskDone(t.id, true, t.meeting_id!).then(() => (load(), props.onChanged()), () => load())}
               />
               <span className="min-w-0 flex-1 basis-48 text-sm">{t.text}</span>
