@@ -156,3 +156,13 @@
 
 /* Floating recorder / prompt windows have no frame: the page itself is the window. */
 body.floating { background: transparent; overflow: hidden; }
+
+/* "PDF": only the minutes sheet is printed, black on white. */
+.print-sheet { display: none; }
+@media print {
+  html, body { background: #fff !important; color: #000 !important; height: auto !important; overflow: visible !important; }
+  body > *:not(.print-sheet) { display: none !important; }
+  .print-sheet { display: block; color: #000; font-size: 11pt; max-width: 18cm; margin: 0 auto; }
+  .print-sheet > h2:first-child { font-size: 18pt; margin-bottom: 2pt; } /* the meeting's title */
+  .print-sheet h2 { break-after: avoid; }
+}

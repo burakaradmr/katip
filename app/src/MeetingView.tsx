@@ -18,6 +18,7 @@ import {
   Link2Icon,
   Link2OffIcon,
   MailIcon,
+  PrinterIcon,
   XIcon,
 } from "lucide-react";
 import { api, formatClock, formatDate, MeetingDetail, Segment, Speaker, Tag, Template } from "@/api";
@@ -156,6 +157,7 @@ export function MeetingView(props: {
             ))}
           {m.status === "ready" && <FindReplace onRun={(f, r, v) => run(() => api.replaceInMeeting(id, f, r, v))} />}
           {m.status === "ready" && <ExportButton m={m} segments={segments} />}
+          {m.status === "ready" && <PrintButton m={m} />}
           {m.status === "ready" && (
             <Button
               size="sm"
@@ -1172,6 +1174,34 @@ function ExportButton(props: { m: MeetingDetail; segments: Segment[] }) {
   return (
     <Button size="sm" variant="ghost" onClick={() => copy().catch(() => {})} title="Özet, görevler, notlar ve transkript tek Markdown belgesi">
       {done ? <CheckIcon /> : <CopyIcon />} {done ? "Kopyalandı" : "Markdown"}
+    </Button>
+  );
+}
+
+/** "PDF": the minutes (summary, chapters, tasks, notes; not the transcript) printed on their
+ * own, black on white, through the system print dialog, which saves PDFs everywhere. */
+function PrintButton(props: { m: MeetingDetail }) {
+  function print() {
+    const md = meetingMarkdown(props.m, [])
+      .replace(/^- \[x\] /gm, "- ☑ ")
+      .replace(/^- \[ \] /gm, "- ☐ ");
+    const sheet = document.createElement("div");
+    sheet.className = "print-sheet prose";
+    sheet.innerHTML = renderMarkdown(md); // escapes everything first
+    document.body.append(sheet);
+    const title = document.title;
+    document.title = props.m.title; // the PDF's suggested file name
+    const done = () => {
+      sheet.remove();
+      document.title = title;
+      window.removeEventListener("afterprint", done);
+    };
+    window.addEventListener("afterprint", done);
+    window.print();
+  }
+  return (
+    <Button size="sm" variant="ghost" onClick={print} title="Özet, görevler ve notlar; yazdır ya da PDF olarak kaydet">
+      <PrinterIcon /> PDF
     </Button>
   );
 }
