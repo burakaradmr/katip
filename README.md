@@ -157,7 +157,7 @@ npx tauri android build --apk --target aarch64
 
 Testler: `cargo test` (`app/src-tauri` ve `server` içinde), `npm test` ve `npx tsc --noEmit -p .` (`app` içinde).
 
-Bir `v*` etiketi push'landığında GitHub Actions, Windows ve macOS kurulumlarını derleyip o sürüme ekler. Sürüm notları ve uygulamadaki "Yenilikler" penceresi `app/CHANGELOG.md`'deki `## <sürüm>` bölümünden gelir; uygulama içi güncellemenin okuduğu `latest.json` da sürüme eklenir.
+Bir `v*` etiketi push'landığında GitHub Actions, Windows ve macOS kurulumlarını ve Android APK'sını derleyip o sürüme ekler. APK yalnızca imzalanabilirse eklenir: depo sırlarında `ANDROID_KEYSTORE` (`.jks` dosyasının base64 hali) ve `ANDROID_KEYSTORE_PASSWORD` olmalı. Güncellemelerin kurulabilmesi için hep aynı anahtar kullanılmalı. Sürüm notları ve uygulamadaki "Yenilikler" penceresi `app/CHANGELOG.md`'deki `## <sürüm>` bölümünden gelir; uygulama içi güncellemenin okuduğu `latest.json` da sürüme eklenir.
 
 `npx tauri build`, güncelleme paketlerini imzalamak için `TAURI_SIGNING_PRIVATE_KEY` (ve `_PASSWORD`) ister. Anahtarın yoksa `--config '{"bundle":{"createUpdaterArtifacts":false}}'` ile derle.
 
