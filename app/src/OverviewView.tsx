@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowRightIcon, CheckIcon, CircleIcon, MicIcon } from "lucide-react";
 import { api, formatClock, formatDate, MeetingRow, SetupStatus, TaskWithMeeting } from "@/api";
-import { isTauri } from "@/bridge";
+import { isDesktop } from "@/bridge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
@@ -42,7 +42,7 @@ export function OverviewView(props: {
     let stale = false; // an older answer landing last must not replace a newer one
     api.listMeetings().then((m) => !stale && setMeetings(m), () => {});
     loadTasks();
-    api.getSettings().then((s) => setVaultSet(!!s.brain_vault));
+    if (isDesktop) api.getSettings().then((s) => setVaultSet(!!s.brain_vault));
     return () => {
       stale = true;
     };
@@ -65,12 +65,12 @@ export function OverviewView(props: {
   const setupSteps = [
     { done: !!props.setup?.deepgram_key, title: "Deepgram anahtarı", hint: "Gerçek yazıya döküm için" },
     {
-      done: props.setup?.llm_mode === "subscription" || !!props.setup?.anthropic_key,
+      done: (isDesktop && props.setup?.llm_mode === "subscription") || !!props.setup?.anthropic_key,
       title: "Claude bağlantısı",
       hint: "Özet, görev ve sohbet için",
     },
     // Optional, and only on the desktop (the vault is a folder on this computer).
-    ...(isTauri ? [{ done: !!vaultSet, title: "Obsidian kasası", hint: "İsteğe bağlı: toplantıları beyne eklemek için", optional: true }] : []),
+    ...(isDesktop ? [{ done: !!vaultSet, title: "Obsidian kasası", hint: "İsteğe bağlı: toplantıları beyne eklemek için", optional: true }] : []),
   ];
   const setupDone = setupSteps.every((s) => s.done);
   const ready = setupSteps.every((s) => s.done || ("optional" in s && s.optional));

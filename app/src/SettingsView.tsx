@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { BrainIcon, CheckIcon, KeyRoundIcon, MicIcon, PlugIcon, SparklesIcon, UserRoundIcon, XIcon } from "lucide-react";
-import { api as http, getAccount, isTauri } from "@/bridge";
+import { api as http, getAccount, isAndroid, isDesktop, isTauri } from "@/bridge";
 import { AccountPanel } from "./AccountView";
 import { api, Device, Settings, SetupStatus, Vault } from "@/api";
 import { cn } from "@/lib/utils";
@@ -47,7 +47,7 @@ export function SettingsView(props: { onSaved: () => void }) {
   useEffect(() => {
     api.getSettings().then(setS);
     refresh();
-    api.listMicrophones().then(setMics).catch(() => setMics([]));
+    if (isDesktop) api.listMicrophones().then(setMics).catch(() => setMics([]));
   }, []);
 
   if (!s) return null;
@@ -90,7 +90,13 @@ export function SettingsView(props: { onSaved: () => void }) {
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
       <PageTitle
         title="Ayarlar"
-        description={remote ? "Anahtarlar sunucuda, senin hesabına ayrı saklanır." : "Anahtarlar Windows Kimlik Bilgisi Yöneticisi'nde saklanır, dosyaya yazılmaz."}
+        description={
+          remote
+            ? "Anahtarlar sunucuda, senin hesabına ayrı saklanır."
+            : isAndroid
+              ? "Anahtarlar Android Anahtar Deposu'nda şifreli saklanır."
+              : "Anahtarlar Windows Kimlik Bilgisi Yöneticisi'nde saklanır, dosyaya yazılmaz."
+        }
       />
 
       {(isTauri || remote) && (
@@ -120,7 +126,7 @@ export function SettingsView(props: { onSaved: () => void }) {
       </Section>
 
       <Section icon={<SparklesIcon />} title="Özet ve görevler" description="Claude ile yazılır." delay={0.06}>
-        {!remote && <div className="grid grid-cols-2 gap-2">
+        {!remote && isDesktop && <div className="grid grid-cols-2 gap-2">
           {(
             [
               ["api", "API anahtarı", "Kullandıkça öde"],
@@ -146,7 +152,7 @@ export function SettingsView(props: { onSaved: () => void }) {
           ))}
         </div>}
         <AnimatePresence mode="wait" initial={false}>
-          {remote || s.llm_mode === "api" ? (
+          {remote || isAndroid || s.llm_mode === "api" ? (
             <motion.div key="api" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }}>
               <KeyField has={status?.anthropic_own ?? status?.anthropic_key} value={keys.anthropic} onChange={(v) => setKeys({ ...keys, anthropic: v })} onRemove={() => removeKey("anthropic")} />
             </motion.div>
@@ -170,7 +176,7 @@ export function SettingsView(props: { onSaved: () => void }) {
         </Field>
       </Section>
 
-      {isTauri && <Section icon={<MicIcon />} title="Kayıt" delay={0.1}>
+      {isDesktop && <Section icon={<MicIcon />} title="Kayıt" delay={0.1}>
         <Field label="Mikrofon">
           <select className={SELECT} value={s.mic_id ?? ""} onChange={(e) => update({ mic_id: e.target.value || null })}>
             <option value="">Windows varsayılanı</option>
@@ -194,9 +200,9 @@ export function SettingsView(props: { onSaved: () => void }) {
         </p>
       </Section>}
 
-      {(isTauri || remote) && <ClaudeMcp remote={remote} />}
+      {(isDesktop || remote) && <ClaudeMcp remote={remote} />}
 
-      {isTauri && <BrainSettings s={s} update={update} />}
+      {isDesktop && <BrainSettings s={s} update={update} />}
 
       <div className="sticky bottom-4 z-10 flex items-center gap-3 rounded-xl border bg-background/80 p-2 shadow-lg backdrop-blur">
         <Button onClick={save}>

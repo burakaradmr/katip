@@ -7,6 +7,8 @@ import { listen as tauriListen } from "@tauri-apps/api/event";
 import * as webrec from "./webrec";
 
 export const isTauri = "__TAURI_INTERNALS__" in window;
+export const isAndroid = isTauri && /Android/i.test(navigator.userAgent);
+export const isDesktop = isTauri && !isAndroid;
 
 export interface Account {
   server: string;
@@ -145,6 +147,37 @@ export async function audioUrl(id: string, freshKey = false): Promise<string | n
  * The file's time is when it was saved, roughly when its recording ended. */
 export async function importAudio(file: File, onProgress?: (done: number) => void): Promise<string> {
   const ext = file.name.includes(".") ? file.name.split(".").pop()!.toLowerCase() : "";
+  if (isAndroid && !remote()) {
+    if (file.size > 1 << 30) throw "dosya çok büyük (en fazla 1 GB)";
+    const CHUNK = 1024 * 1024;
+    const uploadId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const total = Math.max(file.size, 1);
+    try {
+      let index = 0;
+      for (let offset = 0; offset < file.size || index === 0; offset += CHUNK, index++) {
+        const end = Math.min(offset + CHUNK, file.size);
+        const done = end >= file.size;
+        const buf = new Uint8Array(await file.slice(offset, end).arrayBuffer());
+        const id = await tauriInvoke<string | null>("import_audio_chunk", buf, {
+          headers: {
+            "x-upload-id": uploadId,
+            "x-index": String(index),
+            "x-done": done ? "1" : "0",
+            "x-ext": ext,
+            "x-ended-at": String(file.lastModified),
+          },
+        });
+        onProgress?.(end / total);
+        if (done) return id!;
+      }
+      throw "dosya yüklenemedi";
+    } catch (e) {
+      await tauriInvoke("import_audio_chunk", new Uint8Array(0), {
+        headers: { "x-upload-id": uploadId, "x-abort": "1" },
+      }).catch(() => {});
+      throw e;
+    }
+  }
   if (isTauri && !remote()) {
     // The file passes through memory a few times on its way to Rust: past 1 GB, say so plainly.
     if (file.size > 1 << 30) throw "dosya çok büyük (en fazla 1 GB)";

@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/perseusdredd/katip/releases/latest"><b>İndir</b></a> ·
+  <a href="#android">Android</a> ·
   <a href="#iphone">iPhone</a> ·
   <a href="#kendi-sunucun">Kendi sunucun</a> ·
   <a href="#kaynaktan-derleme">Kaynaktan derleme</a>
@@ -57,6 +58,7 @@ Bunlara ek olarak:
 |---|---|---|
 | Windows 10/11 | `Katip_x.y.z_x64-setup.exe` (ya da `.msi`) | İmzasız: SmartScreen bir kez sorar → **Ek bilgi → Yine de çalıştır**. |
 | macOS 11+ (Apple çipli ve Intel) | `Katip_x.y.z_universal.dmg` | İmzasız: ilk açılışta uygulamaya **sağ tık → Aç**. Mikrofon izni ister. |
+| Android 8.0+ (arm64) | `Katip_x.y.z_arm64.apk` | Sunucusuz çalışır; doğrudan cihazda kaydedip işler. |
 | iPhone | Uygulama mağazası yok, [web uygulaması](#iphone) olarak | Bir Katip sunucusu gerekir. |
 
 ### İlk kurulum (1–2 dakika)
@@ -69,6 +71,12 @@ Bunlara ek olarak:
 4. **Kaydı başlat.**
 
 Anahtar girmezsen Katip demo modunda çalışır: örnek bir döküm ve özetle uygulamayı denemek içindir.
+
+## Android
+
+Katip Android'de yerel bir Tauri uygulaması olarak sunucusuz çalışır. Ses telefonun mikrofonundan AAudio ile kaydedilir; ekran kilitliyken kaydın kesilmemesi için ön plan servisi ve uyanıklık kilidi kullanılır. API anahtarları Android Anahtar Deposu'nda (Keystore) saklanır. İstersen Ayarlar → Hesap'tan bir Katip sunucusuna da bağlanabilirsin.
+
+> Android diğer uygulamaların (Zoom, Meet, telefon görüşmesi) sesini kaydetmeye izin vermez; kayıt odadaki sesi mikrofondan alır.
 
 ## iPhone
 
@@ -136,7 +144,18 @@ npx tauri dev      # geliştirme
 npx tauri build    # kurulum dosyası
 ```
 
-Testler: `cargo test` (`app/src-tauri` ve `server` içinde).
+Android (JDK 17+, Android SDK platform 36, NDK 27 ve `aarch64-linux-android` Rust hedefi gerekir):
+
+```bash
+rustup target add aarch64-linux-android
+cd app
+npm ci
+npx tauri android build --apk --target aarch64
+```
+
+Üretilen imzasız APK `app/src-tauri/gen/android/app/build/outputs/apk/universal/release/` altındadır; cihaza kurmadan önce `zipalign` ve `apksigner` ile imzalanır.
+
+Testler: `cargo test` (`app/src-tauri` ve `server` içinde), `npm test` ve `npx tsc --noEmit -p .` (`app` içinde).
 
 Bir `v*` etiketi push'landığında GitHub Actions, Windows ve macOS kurulumlarını derleyip o sürüme ekler. Sürüm notları ve uygulamadaki "Yenilikler" penceresi `app/CHANGELOG.md`'deki `## <sürüm>` bölümünden gelir; uygulama içi güncellemenin okuduğu `latest.json` da sürüme eklenir.
 
@@ -145,15 +164,15 @@ Bir `v*` etiketi push'landığında GitHub Actions, Windows ve macOS kurulumlar�
 ## Proje yapısı
 
 ```
-app/              Masaüstü uygulaması (Tauri 2 + React) ve iPhone web uygulamasının arayüzü
-  src/            Arayüz. bridge.ts: komutları masaüstünde Tauri'ye, tarayıcıda sunucuya yollar
-  src-tauri/      Kayıt (Windows: WASAPI, macOS: CoreAudio), SQLite, yazıya döküm, özet
+app/              Masaüstü ve Android uygulaması (Tauri 2 + React) ve iPhone web uygulamasının arayüzü
+  src/            Arayüz. bridge.ts: komutları yerel uygulamada Tauri'ye, tarayıcıda sunucuya yollar
+  src-tauri/      Kayıt (Windows: WASAPI, macOS: CoreAudio, Android: AAudio), SQLite, yazıya döküm, özet
 server/           Hesap sunucusu (Rust, axum): masaüstündeki aynı veritabanı ve işleme kodunu kullanır
 ```
 
 ## Bilinen sınırlar
 
-- **macOS:** Şimdilik yalnız mikrofon kaydediliyor. Online toplantıda karşı tarafın sesi, kulaklık takılı değilse mikrofon üzerinden kayda girer.
+- **macOS ve Android:** Şimdilik yalnız mikrofon kaydediliyor. Online toplantıda karşı tarafın sesi, kulaklık takılı değilse mikrofon üzerinden kayda girer.
 - **Toplantı algılama:** Yalnızca Windows'ta çalışıyor.
 - **Ses izi tanıma:** Hesapla kullanırken (sunucuda) çalışıyor.
 - **Kurulum dosyaları:** İmzasız.

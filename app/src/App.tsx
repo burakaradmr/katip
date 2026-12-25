@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { getAccount, importAudio, isTauri, listen } from "@/bridge";
+import { getAccount, importAudio, isDesktop, isTauri, listen } from "@/bridge";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { UpdateNote, WhatsNew } from "./Updates";
@@ -187,7 +187,7 @@ export default function App() {
   const viewKey = view.kind === "meeting" ? `meeting-${view.id}` : view.kind;
 
   return (
-    <SidebarProvider className="relative h-svh overflow-clip">
+    <SidebarProvider className="relative h-full overflow-clip">
       <CloseSheetOn view={view} />
       <CommandPalette
         recording={!!recording}
@@ -227,7 +227,7 @@ export default function App() {
                   <SidebarMenuItem className="flex items-center gap-2">
                     <SidebarMenuButton
                       tooltip="Kaydı başlat"
-                      onClick={() => start(isTauri ? "online" : "in_person")}
+                      onClick={() => start(isDesktop ? "online" : "in_person")}
                       className="min-w-8 bg-primary text-primary-foreground duration-200 ease-linear hover:bg-primary/90 hover:text-primary-foreground active:bg-primary/90 active:text-primary-foreground"
                     >
                       <MicIcon />
@@ -238,7 +238,7 @@ export default function App() {
                         <Button
                           aria-label="Yüz yüze toplantı"
                           onClick={() => start("in_person")}
-                          className={cn("size-8 group-data-[collapsible=icon]:hidden", !isTauri && "hidden")}
+                          className={cn("size-8 group-data-[collapsible=icon]:hidden", !isDesktop && "hidden")}
                           size="icon"
                           variant="outline"
                         >
@@ -342,7 +342,7 @@ export default function App() {
 
         <SidebarFooter>
           <SidebarMenu>
-            {isTauri && <UpdateNote recording={!!recording} />}
+            {isDesktop && <UpdateNote recording={!!recording} />}
             {isTauri && !getAccount() && (
               <SidebarMenuItem>
                 <SidebarMenuButton tooltip="Giriş yap" onClick={() => setView({ kind: "settings" })}>
@@ -385,7 +385,7 @@ export default function App() {
               <span className="truncate">{crumb.title}</span>
             </motion.span>
           </AnimatePresence>
-          {isTauri && !navigator.userAgent.includes("Mac") && <WindowControls />}
+          {isDesktop && !navigator.userAgent.includes("Mac") && <WindowControls />}
         </header>
 
         <div className={cn("flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto", isMobile && "pb-28")}>
@@ -448,7 +448,7 @@ export default function App() {
               }}
             />
           ) : (
-            <Button size="lg" className="h-12 w-full text-base" onClick={() => start(isTauri ? "online" : "in_person")}>
+            <Button size="lg" className="h-12 w-full text-base" onClick={() => start(isDesktop ? "online" : "in_person")}>
               <MicIcon /> Kaydı başlat
             </Button>
           )}
@@ -524,7 +524,7 @@ function DropImport(props: { onImported: (id: string) => void; onError: (e: stri
   };
   useEffect(() => {
     const show = (s: "idle" | "over") => setState((cur) => (cur === "busy" ? cur : s));
-    if (isTauri) {
+    if (isDesktop) {
       // The desktop gets paths, not files: Rust reads the file itself.
       const un = getCurrentWebview().onDragDropEvent((e) => {
         const p = e.payload;
@@ -534,6 +534,7 @@ function DropImport(props: { onImported: (id: string) => void; onError: (e: stri
       });
       return () => void un.then((f) => f());
     }
+    if (isTauri) return;
     // Browser: only drags that carry files; enter/leave fire for every child element crossed.
     const hasFiles = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes("Files");
     let depth = 0;
@@ -622,7 +623,7 @@ function RecordingCard(props: { elapsedStart: number; waiting?: boolean; onOpen:
   useEffect(() => {
     setElapsed(props.elapsedStart);
     if (props.waiting) return;
-    api.listMicrophones().then(setMics).catch(() => setMics([]));
+    if (isDesktop) api.listMicrophones().then(setMics).catch(() => setMics([]));
     const started = Date.now() - props.elapsedStart;
     const t = setInterval(() => setElapsed(Date.now() - started), 500);
     const un = listen<{ mic: number; system: number }>("recording:levels", (e) => setLevels(e.payload));
@@ -690,8 +691,8 @@ function RecordingCard(props: { elapsedStart: number; waiting?: boolean; onOpen:
       {props.waiting && !error && <p className="text-xs text-muted-foreground">Kayıt durdu ama sunucuya gitmedi; telefonda duruyor.</p>}
       {error && <p className="text-xs text-destructive">{error}</p>}
       {!props.waiting && <LevelMeter label="Mikrofon" value={levels.mic} />}
-      {isTauri && <LevelMeter label="Bilgisayar" value={levels.system} />}
-      {!props.waiting && mics.length > 1 && (
+      {isDesktop && <LevelMeter label="Bilgisayar" value={levels.system} />}
+      {!props.waiting && isDesktop && mics.length > 1 && (
         <select
           className="h-7 rounded-md border border-input bg-transparent px-1.5 text-xs text-muted-foreground outline-none"
           defaultValue=""

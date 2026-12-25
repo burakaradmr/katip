@@ -68,10 +68,21 @@ pub async fn transcribe(
     Ok(t)
 }
 
+fn http_client() -> reqwest::Client {
+    #[cfg(target_os = "android")]
+    {
+        crate::android::http_client()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        reqwest::Client::new()
+    }
+}
+
 async fn listen(key: &str, wav: &Path, query: &[(&str, String)]) -> Result<String> {
     let url = reqwest::Url::parse_with_params("https://api.deepgram.com/v1/listen", query)?;
     let file = tokio::fs::File::open(wav).await.context("open recording")?;
-    let resp = reqwest::Client::new()
+    let resp = http_client()
         .post(url)
         .header("Authorization", format!("Token {key}"))
         .header("Content-Type", "audio/wav")

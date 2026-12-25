@@ -27,7 +27,7 @@ async fn check(app: &AppHandle, notified: &mut Option<String>) -> Result<()> {
     // (text, due) of open tasks: from the account when signed in, else this computer's library.
     let server = state.settings.lock().unwrap().server.clone();
     let tasks: Vec<(String, String)> = match (server, crate::secrets::get("session")) {
-        (Some(server), Some(token)) => reqwest::Client::new()
+        (Some(server), Some(token)) => crate::http_client()
             .post(format!("{server}/api/rpc/all_tasks"))
             .bearer_auth(token)
             .timeout(std::time::Duration::from_secs(20))

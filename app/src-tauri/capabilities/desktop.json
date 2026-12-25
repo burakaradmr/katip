@@ -11,6 +11,16 @@
     "prompt"
   ],
   "permissions": [
+    "core:default",
+    "opener:default",
+    "core:webview:allow-print",
+    "updater:default",
+    "process:allow-restart",
+    "core:window:allow-start-dragging",
+    "core:window:allow-close",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-internal-toggle-maximize",
     "global-shortcut:default"
   ]
 }

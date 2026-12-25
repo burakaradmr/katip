@@ -5,13 +5,20 @@ use crate::state::{ActiveRecording, AppState};
 use crate::{db, recorder};
 use anyhow::{bail, Result};
 use serde::Serialize;
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+#[cfg(desktop)]
+use tauri::menu::{Menu, MenuItem};
+#[cfg(desktop)]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager};
+#[cfg(desktop)]
+use tauri::{WebviewUrl, WebviewWindowBuilder};
 
+#[cfg(desktop)]
 pub const SHORTCUT: &str = "CommandOrControl+Shift+Alt+R";
+#[cfg(desktop)]
 const TRAY_ID: &str = "tray";
+#[cfg(desktop)]
 const PILL: &str = "pill";
 /// RMS above this counts as someone talking (about -40 dBFS).
 const VOICE_LEVEL: f32 = 0.01;
@@ -24,11 +31,31 @@ struct LevelsEvent {
 
 pub fn start(app: &AppHandle, source: &str) -> Result<String> {
     let state = app.state::<AppState>();
+    if state.recording.lock().unwrap().is_some() {
+        bail!("zaten kayıt yapılıyor");
+    }
+    #[cfg(target_os = "android")]
+    crate::android::start_foreground(app)?;
+
+    let res = start_inner(app, source);
+    if res.is_err() {
+        #[cfg(target_os = "android")]
+        let _ = crate::android::stop_foreground(app);
+    }
+    res
+}
+
+fn start_inner(app: &AppHandle, source: &str) -> Result<String> {
+    let state = app.state::<AppState>();
     let mut active = state.recording.lock().unwrap();
     if active.is_some() {
         bail!("zaten kayıt yapılıyor");
     }
-    let source = if source == "in_person" { "in_person" } else { "online" };
+    let source = if cfg!(target_os = "android") || source == "in_person" {
+        "in_person"
+    } else {
+        "online"
+    };
     let id = db::new_id();
     let dir = state.data_dir.join("recordings");
     std::fs::create_dir_all(&dir)?;
@@ -38,8 +65,12 @@ pub fn start(app: &AppHandle, source: &str) -> Result<String> {
     state.last_voice_ms.store(db::now_ms(), Ordering::Relaxed);
     let recording = recorder::Recording::start(
         path.clone(),
-        settings.mic_id.clone(),
-        source == "online" && settings.system_audio,
+        if cfg!(target_os = "android") {
+            None
+        } else {
+            settings.mic_id.clone()
+        },
+        !cfg!(target_os = "android") && source == "online" && settings.system_audio,
         move |l| {
             if l.mic > VOICE_LEVEL || l.system > VOICE_LEVEL {
                 emitter.state::<AppState>().last_voice_ms.store(db::now_ms(), Ordering::Relaxed);
@@ -51,9 +82,12 @@ pub fn start(app: &AppHandle, source: &str) -> Result<String> {
     *active = Some(ActiveRecording { meeting_id: id.clone(), recording });
     drop(active);
     let _ = app.emit("recording:changed", &id);
-    crate::detect::close_prompt(app);
-    show_pill(app);
-    update_tray(app, true);
+    #[cfg(desktop)]
+    {
+        crate::detect::close_prompt(app);
+        show_pill(app);
+        update_tray(app, true);
+    }
     watch(app.clone(), id.clone());
     Ok(id)
 }
@@ -77,20 +111,30 @@ fn watch(app: AppHandle, id: String) {
 
 pub fn stop(app: &AppHandle) -> Result<Option<String>> {
     let state = app.state::<AppState>();
-    let Some(active) = state.recording.lock().unwrap().take() else { return Ok(None) };
+    let Some(active) = state.recording.lock().unwrap().take() else {
+        #[cfg(target_os = "android")]
+        let _ = crate::android::stop_foreground(app);
+        return Ok(None);
+    };
     let id = active.meeting_id.clone();
     let result = active.recording.stop();
+    #[cfg(target_os = "android")]
+    let _ = crate::android::stop_foreground(app);
     db::finish_recording(&state.db.lock().unwrap(), &id)?;
     let _ = state.queue.send(id.clone());
     let _ = app.emit("recording:changed", &id);
-    if let Some(w) = app.get_webview_window(PILL) {
-        let _ = w.close();
+    #[cfg(desktop)]
+    {
+        if let Some(w) = app.get_webview_window(PILL) {
+            let _ = w.close();
+        }
+        update_tray(app, false);
     }
-    update_tray(app, false);
     result?;
     Ok(Some(id))
 }
 
+#[cfg(desktop)]
 pub fn toggle(app: &AppHandle) -> Result<()> {
     let recording = app.state::<AppState>().recording.lock().unwrap().is_some();
     if recording {
@@ -102,14 +146,18 @@ pub fn toggle(app: &AppHandle) -> Result<()> {
 }
 
 pub fn show_main(app: &AppHandle) {
+    #[cfg(desktop)]
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
     }
+    #[cfg(not(desktop))]
+    let _ = app;
 }
 
 /// Small always-on-top window with timer, levels and Stop, near the top-right corner.
+#[cfg(desktop)]
 fn show_pill(app: &AppHandle) {
     if app.get_webview_window(PILL).is_some() {
         return;
@@ -132,6 +180,7 @@ fn show_pill(app: &AppHandle) {
     }
 }
 
+#[cfg(desktop)]
 pub fn setup_tray(app: &AppHandle) -> Result<()> {
     let toggle = MenuItem::with_id(app, "toggle", "Kaydı başlat", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Katip'i aç", true, None::<&str>)?;
@@ -166,8 +215,10 @@ pub fn setup_tray(app: &AppHandle) -> Result<()> {
     Ok(())
 }
 
+#[cfg(desktop)]
 struct TrayToggle(MenuItem<tauri::Wry>);
 
+#[cfg(desktop)]
 fn update_tray(app: &AppHandle, recording: bool) {
     if let Some(t) = app.tray_by_id(TRAY_ID) {
         let _ = t.set_tooltip(Some(if recording { "Katip – kaydediliyor" } else { "Katip" }));
@@ -177,6 +228,7 @@ fn update_tray(app: &AppHandle, recording: bool) {
     }
 }
 
+#[cfg(desktop)]
 pub fn toggle_and_report(app: &AppHandle) -> Result<()> {
     let r = toggle(app);
     if let Err(e) = &r {

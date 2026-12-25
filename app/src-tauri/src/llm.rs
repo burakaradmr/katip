@@ -214,8 +214,19 @@ fn notes_body(model: &str, prompt: &str) -> serde_json::Value {
     body
 }
 
+fn http_client() -> reqwest::Client {
+    #[cfg(target_os = "android")]
+    {
+        crate::android::http_client()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        reqwest::Client::new()
+    }
+}
+
 async fn api_notes(key: &str, prompt: &str, model: &str) -> Result<Notes> {
-    let resp = reqwest::Client::new()
+    let resp = http_client()
         .post("https://api.anthropic.com/v1/messages")
         .header("x-api-key", key)
         .header("anthropic-version", "2026-10-21")
@@ -357,7 +368,7 @@ pub async fn chat(mode: &Mode, system: &str, history: &[(String, String)], effor
                 "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
                 "messages": messages
             });
-            let resp = reqwest::Client::new()
+            let resp = http_client()
                 .post("https://api.anthropic.com/v1/messages")
                 .header("x-api-key", key)
                 .header("anthropic-version", "2026-10-21")

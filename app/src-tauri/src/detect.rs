@@ -3,8 +3,11 @@
 //! a microphone right now. (The CapabilityAccessManager registry was tried first; on this Windows
 //! build it was not updated for current mic use, so it is not reliable.)
 
+#[cfg(desktop)]
 use crate::state::AppState;
+#[cfg(desktop)]
 use std::time::Duration;
+#[cfg(desktop)]
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// (substring of the exe or package name, label shown to the user)
@@ -127,6 +130,7 @@ impl Watch {
     }
 }
 
+#[cfg(desktop)]
 pub fn spawn(app: AppHandle) {
     std::thread::Builder::new()
         .name("meeting-detect".into())
@@ -154,12 +158,14 @@ pub fn spawn(app: AppHandle) {
         .expect("spawn detector");
 }
 
+#[cfg(desktop)]
 pub fn close_prompt(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("prompt") {
         let _ = w.close();
     }
 }
 
+#[cfg(desktop)]
 fn show_prompt(app: &AppHandle, label: &str) {
     if app.get_webview_window("prompt").is_some() || app.get_webview_window("pill").is_some() {
         return;

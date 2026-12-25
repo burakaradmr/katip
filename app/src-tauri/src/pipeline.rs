@@ -68,6 +68,7 @@ async fn process(app: &AppHandle, id: &str) -> Result<()> {
 /// A notification when a meeting's notes are ready (or it failed), unless Katip is in front.
 fn notify_done(app: &AppHandle, meeting: &str, summary: Option<&str>, err: Option<&str>) {
     use tauri_plugin_notification::NotificationExt;
+    #[cfg(desktop)]
     if app.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false) {
         return;
     }
@@ -81,7 +82,7 @@ fn notify_done(app: &AppHandle, meeting: &str, summary: Option<&str>, err: Optio
 /// Signed in, the server does the work: look in on the uploaded meeting until it is done.
 /// shortcut: polls every 20 s for up to 2 hours; the desktop has no event stream from the server.
 async fn notify_when_ready(app: AppHandle, server: String, token: String, id: String) {
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     for _ in 0..360 {
         tokio::time::sleep(std::time::Duration::from_secs(20)).await;
         // Signed out or into another account: not ours to report any more.
@@ -115,7 +116,7 @@ async fn upload(app: &AppHandle, id: &str, server: &str, token: &str) -> Result<
         (db::audio_path(&conn, id)?.context("kayıt dosyası yok")?, m)
     };
     let _ = app.emit("meeting:status", id);
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let file = tokio::fs::File::open(&path).await.context("kayıt açılamadı")?;
     let url = reqwest::Url::parse_with_params(
         &format!("{server}/api/upload"),
@@ -172,7 +173,7 @@ async fn move_finished(app: &AppHandle) -> Result<()> {
     let server = state.settings.lock().unwrap().server.clone();
     let (Some(server), Some(token)) = (server, crate::secrets::get("session")) else { return Ok(()) };
     let local = db::list_meetings(&state.db.lock().unwrap(), None, None, i64::MAX)?;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     // One meeting that cannot move (too big, refused) must not hold back the rest.
     let mut first_err = None;
     for m in local {
