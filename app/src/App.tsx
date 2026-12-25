@@ -591,12 +591,16 @@ function DropImport(props: { onImported: (id: string) => void; onError: (e: stri
 /** "Ses dosyası yükle": a recording made elsewhere becomes a meeting, processed like one made
  * here. Opens the picker that DropImport keeps mounted (one import flow, one progress view). */
 function ImportButton() {
+  const { setOpenMobile } = useSidebar();
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
           aria-label="Ses dosyası yükle"
-          onClick={() => document.getElementById("katip-import")?.click()}
+          onClick={() => {
+            document.getElementById("katip-import")?.click();
+            setOpenMobile(false); // the sheet would cover the progress and any error
+          }}
           className="size-8 group-data-[collapsible=icon]:hidden"
           size="icon"
           variant="outline"

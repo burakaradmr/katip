@@ -134,6 +134,19 @@ pub fn stop(app: &AppHandle) -> Result<Option<String>> {
     Ok(Some(id))
 }
 
+/// The app was swiped away while recording: finalize the WAV and queue the meeting, which is
+/// processed on the next start. The service dies with the process, and the activity its plugin
+/// needs is already gone, so `stop` cannot be used here.
+#[cfg(target_os = "android")]
+pub fn finish_on_exit(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let active = state.recording.lock().unwrap().take();
+    if let Some(active) = active {
+        let _ = active.recording.stop();
+        let _ = db::finish_recording(&state.db.lock().unwrap(), &active.meeting_id);
+    }
+}
+
 #[cfg(desktop)]
 pub fn toggle(app: &AppHandle) -> Result<()> {
     let recording = app.state::<AppState>().recording.lock().unwrap().is_some();

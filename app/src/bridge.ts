@@ -143,6 +143,16 @@ export async function audioUrl(id: string, freshKey = false): Promise<string | n
   return path && convertFileSrc(path);
 }
 
+/** Android's WebView cannot send raw bytes to Rust; Tauri would turn them into a JSON number array. */
+function base64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve((r.result as string).split(",")[1] ?? "");
+    r.onerror = () => reject("dosya okunamadı");
+    r.readAsDataURL(blob);
+  });
+}
+
 /** A recording made elsewhere (a voice memo, a Zoom recording) becomes a meeting; returns its id.
  * The file's time is when it was saved, roughly when its recording ended. */
 export async function importAudio(file: File, onProgress?: (done: number) => void): Promise<string> {
@@ -157,8 +167,8 @@ export async function importAudio(file: File, onProgress?: (done: number) => voi
       for (let offset = 0; offset < file.size || index === 0; offset += CHUNK, index++) {
         const end = Math.min(offset + CHUNK, file.size);
         const done = end >= file.size;
-        const buf = new Uint8Array(await file.slice(offset, end).arrayBuffer());
-        const id = await tauriInvoke<string | null>("import_audio_chunk", buf, {
+        const data = await base64(file.slice(offset, end));
+        const id = await tauriInvoke<string | null>("import_audio_chunk", { data }, {
           headers: {
             "x-upload-id": uploadId,
             "x-index": String(index),

@@ -69,6 +69,15 @@ pub fn save_to_downloads(app: &AppHandle, name: &str, contents: &str) -> Result<
     Ok(resp.path)
 }
 
+/// Ends the process without running C++ exit handlers. After the activity is destroyed (swiped
+/// from recents) tao calls `exit()`, which crashes in WebView threads that are still running.
+pub fn exit_now() -> ! {
+    unsafe extern "C" {
+        fn _exit(code: i32) -> !;
+    }
+    unsafe { _exit(0) }
+}
+
 /// HTTPS client using rustls (ring) + bundled webpki root CAs, avoiding OpenSSL
 /// cross-compilation and Android platform-verifier JNI requirements.
 pub fn http_client() -> reqwest::Client {

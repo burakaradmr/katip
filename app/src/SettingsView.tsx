@@ -204,7 +204,7 @@ export function SettingsView(props: { onSaved: () => void }) {
 
       {isDesktop && <BrainSettings s={s} update={update} />}
 
-      <div className="sticky bottom-4 z-10 flex items-center gap-3 rounded-xl border bg-background/80 p-2 shadow-lg backdrop-blur">
+      <div className="sticky bottom-4 [@media(max-height:600px)]:static z-10 flex items-center gap-3 rounded-xl border bg-background/80 p-2 shadow-lg backdrop-blur">
         <Button onClick={save}>
           Kaydet
         </Button>

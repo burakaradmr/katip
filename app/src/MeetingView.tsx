@@ -229,7 +229,7 @@ export function MeetingView(props: {
                 ))}
                 {m.status === "failed" && (
                   <div className="flex w-full items-center justify-between gap-3 border-t pt-2">
-                    <p className="text-sm text-destructive">{m.error}</p>
+                    <p className="min-w-0 text-sm wrap-anywhere text-destructive">{m.error}</p>
                     <Button size="sm" onClick={() => run(() => api.rerun(id))}>
                       Tekrar dene
                     </Button>

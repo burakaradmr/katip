@@ -29,16 +29,11 @@ class MainActivity : TauriActivity() {
         }
         ViewCompat.requestApplyInsets(content)
 
-        // While recording, pressing Back sends the app to the background instead of closing it.
+        // Back sends the app to the background: closing the activity ends the process, and with it
+        // a recording or a transcription in progress.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (RecorderService.isRunning) {
-                    moveTaskToBack(true)
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
-                    isEnabled = true
-                }
+                moveTaskToBack(true)
             }
         })
     }

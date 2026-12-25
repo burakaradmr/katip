@@ -29,14 +29,12 @@ class RecorderService : Service() {
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
         acquireWakeLock()
-        isRunning = true
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         releaseWakeLock()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        isRunning = false
         super.onDestroy()
     }
 
@@ -100,9 +98,5 @@ class RecorderService : Service() {
         private const val CHANNEL_ID = "katip_recording"
         private const val NOTIFICATION_ID = 1001
         private const val WAKE_LOCK_TAG = "Katip::RecordingWakeLock"
-
-        @Volatile
-        var isRunning: Boolean = false
-            private set
     }
 }

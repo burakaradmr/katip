@@ -531,8 +531,24 @@ fn upload_ids() {
     }
 }
 
+fn chunk_bytes(body: &tauri::ipc::InvokeBody) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let tauri::ipc::InvokeBody::Json(v) = body else { return None };
+    base64::engine::general_purpose::STANDARD.decode(v.get("data")?.as_str()?).ok()
+}
+
+#[test]
+fn chunk_is_base64_in_json() {
+    let body = |v| tauri::ipc::InvokeBody::Json(v);
+    assert_eq!(chunk_bytes(&body(serde_json::json!({ "data": "AAH/" }))), Some(vec![0, 1, 255]));
+    assert_eq!(chunk_bytes(&body(serde_json::json!({ "data": "" }))), Some(vec![]));
+    assert_eq!(chunk_bytes(&body(serde_json::json!({ "data": "?" }))), None);
+    assert_eq!(chunk_bytes(&body(serde_json::json!([0, 1]))), None);
+}
+
 /// Chunked upload used on Android so large audio files do not sit in WebView memory all at once.
-/// Each call carries up to 1 MB in the raw body; `x-done: 1` decodes the assembled file from disk.
+/// Each call carries up to 1 MB as base64 in `data` (Android's WebView cannot send a raw body);
+/// `x-done: 1` decodes the assembled file from disk.
 #[tauri::command]
 async fn import_audio_chunk(app: AppHandle, request: tauri::ipc::Request<'_>) -> CmdResult<Option<String>> {
     use std::io::Write;
@@ -550,9 +566,7 @@ async fn import_audio_chunk(app: AppHandle, request: tauri::ipc::Request<'_>) ->
         return Ok(None);
     }
 
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err("dosya parçası gelmedi".into());
-    };
+    let bytes = chunk_bytes(request.body()).ok_or("dosya parçası gelmedi")?;
     let index: u64 = header("x-index").parse().map_err(|_| "geçersiz parça sırası")?;
     let done = header("x-done") == "1";
 
@@ -563,7 +577,7 @@ async fn import_audio_chunk(app: AppHandle, request: tauri::ipc::Request<'_>) ->
         } else {
             std::fs::OpenOptions::new().append(true).open(&part)?
         };
-        f.write_all(bytes)?;
+        f.write_all(&bytes)?;
         Ok(())
     })();
     if let Err(e) = write_res {
@@ -810,6 +824,13 @@ pub fn run() {
             set_task_assignee,
             delete_meeting,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_app, _event| {
+            #[cfg(target_os = "android")]
+            if let tauri::RunEvent::Exit = _event {
+                control::finish_on_exit(_app);
+                android::exit_now();
+            }
+        });
 }
